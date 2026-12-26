@@ -59,7 +59,10 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: picture-${{ matrix.name }}, path: smoke.png, if-no-files-found: ignore }
+        with:
+          name: picture-${{ matrix.name }}
+          path: smoke.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: app-${{ matrix.name }}
@@ -80,4 +83,6 @@ jobs:
         with: { pattern: app-*, merge-multiple: true, path: files }
       - run: cd files && sha256sum * > SHA256SUMS.txt
       - run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Spritely ${GITHUB_REF_NAME#v}" --generate-notes
-        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
