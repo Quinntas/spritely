@@ -4,26 +4,79 @@
 
 Pixel art and animation for games, drawn by a language model while you watch, checked by the program, finished by you, and exported in batches.
 
-## Run it
+## Install
+
+Get the file for your system. Everything it needs is inside; no account is asked for.
+
+| System | File |
+| --- | --- |
+| Windows 10 and 11 | [Spritely-Windows-x64.exe](https://github.com/Quinntas/spritely/releases/latest/download/Spritely-Windows-x64.exe) |
+| macOS, Apple chip (M1 and later) | [Spritely-macOS-arm64.dmg](https://github.com/Quinntas/spritely/releases/latest/download/Spritely-macOS-arm64.dmg) |
+| macOS, Intel | [Spritely-macOS-x64.dmg](https://github.com/Quinntas/spritely/releases/latest/download/Spritely-macOS-x64.dmg) |
+| Ubuntu, Debian, Mint | [Spritely-Linux-amd64.deb](https://github.com/Quinntas/spritely/releases/latest/download/Spritely-Linux-amd64.deb) |
+| Other Linux | [Spritely-Linux-x86_64.AppImage](https://github.com/Quinntas/spritely/releases/latest/download/Spritely-Linux-x86_64.AppImage) |
+
+The app isn't signed with a paid certificate, so Windows and macOS warn about it the first time.
+
+**Windows**
+
+1. Open `Spritely-Windows-x64.exe`.
+2. If "Windows protected your PC" appears, choose **More info**, then **Run anyway**.
+3. It installs for your user, without an administrator, and starts. Later you find it in the Start menu.
+
+**macOS**
+
+1. Open the `.dmg` and drag **Spritely** into **Applications**.
+2. Open it from Applications. macOS says that it can't check the app; choose **Done**.
+3. Go to **System Settings → Privacy & Security**, scroll down to the line about Spritely, and choose **Open Anyway**. This is needed once.
+
+**Ubuntu, Debian, Mint**
 
 ```sh
+sudo apt install ./Spritely-Linux-amd64.deb
+```
+
+**Other Linux**
+
+```sh
+chmod +x Spritely-Linux-x86_64.AppImage
+./Spritely-Linux-x86_64.AppImage
+```
+
+To update, install the newer file over the old one. `SHA256SUMS.txt` on the [release page](https://github.com/Quinntas/spritely/releases/latest) has the checksums.
+
+### Where your sprites are
+
+| System | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\Spritely\data` |
+| macOS | `~/Library/Application Support/Spritely/data` |
+| Linux | `~/.config/Spritely/data` |
+
+**File → Data folder** opens it, or changes to another one, such as the `data` folder of the browser version. The folder holds `spritely.db` (everything you make) and `vault.key` (which unlocks the saved keys). Copy both for a backup, and give them to nobody. Uninstalling leaves the folder alone.
+
+## Run it in the browser instead
+
+With [Bun](https://bun.sh) 1.5 or later:
+
+```sh
+git clone https://github.com/Quinntas/spritely.git
+cd spritely
 bun install
 bun run build
 bun start          # http://127.0.0.1:4400
 ```
 
-`bun run dev` starts the server and a reloading page on http://127.0.0.1:4401. The page can only be opened from this computer.
+The page can only be opened from this computer. Sprites go into `data/`, which is not part of the repository.
 
 | Variable | Meaning |
 | --- | --- |
 | `PORT` | Port of the server, 4400 unless set |
 | `SPRITELY_DATA` | Folder for sprites and accounts, `data/` unless set |
 
-`data/` is not part of the repository. It holds `spritely.db` (everything you make) and `vault.key` (which unlocks the saved keys). Copy both for a backup, and give them to nobody.
-
 ## Connect a model
 
-Open **Models**. Use a subscription or a key; you can connect several and mix them in one batch.
+Open **Model → Connected models**. Use a subscription or a key; you can connect several and mix them in one batch.
 
 - **ChatGPT plan**: sign in with ChatGPT and use what your plan includes
 - **OpenRouter**: sign in, or paste a key
@@ -39,8 +92,36 @@ When a plan reaches its limit, its drawings wait and carry on by themselves. Fin
 2. **Draw**: one description per line makes one sprite per line. Choose the animations, how many versions of each, and which models draw them.
 3. **Watch**: pixels appear as the model writes them. You can open any drawing while it is being made.
 4. **Choose**: a result is a *take*. It never replaces your sprite until you use it. When you turn one down, your remark can become a rule for everything after it.
-5. **Correct**: draw on it yourself, ask for a change to chosen frames, or add in-between frames, either computed at once or drawn by a model.
+5. **Correct**: point at what is wrong (see below), draw on it yourself, ask for a change to chosen frames, or add in-between frames, either computed at once or drawn by a model.
 6. **Export**: one sprite or hundreds, as a zip or straight into a folder of your game.
+
+## Remarks on the picture
+
+Press `R`, or the **Remarks** button, and point.
+
+- **Click a part** of the drawing, such as a hat or a sleeve. What lies under the pointer lights up first.
+- **Draw** around something or across it. Several lines before you write belong to one remark.
+- **Write** what is wrong. `Enter` keeps the remark and lets you make more; `Ctrl+Enter` has it fixed at once.
+- **Send** gives all of them to the model: the marked picture with numbers, and each place in words, so a model that can't see pictures knows it too. The result comes as a take.
+
+It works on the drawing, on a take, while comparing takes, and in the library, where one line around several sprites makes the same remark on each. A remark counts for all frames, the animation or one frame, and can be kept as a rule for the whole project. Remarks that aren't sent yet survive a reload.
+
+## Window and keys
+
+The layout is Aseprite's: menus and tabs above, colours at the left, tools at the right of the canvas, layers and frames below. The model has the side panel at the far right: **Ask**, **Takes**, **Checks**.
+
+| Keys | |
+| --- | --- |
+| `B` `E` `I` `G` | pencil, eraser, eyedropper, paint bucket |
+| `L` `U` `Shift+U` | line, rectangle, ellipse |
+| `M` `Q` `W` `V` | rectangular selection, lasso, magic wand, move |
+| `Z` `H` `1`–`6` `0` | zoom, move the view, zoom steps, fit |
+| `X`, right button | swap the two colours, draw with the second one |
+| `Enter` `Left` `Right` | play, step through the frames |
+| `Alt+N` `Alt+I` `Alt+C` `F2` | new frame, in-betweens, remove frame, new tag |
+| `F3` `Tab` `F7` | onion skin, timeline, preview |
+| `R` `A` | remarks, ask for a change |
+| `F1` | all of them |
 
 ## What the checks find
 
@@ -82,7 +163,21 @@ Models write plain text, one command per line, so any language model can draw an
 
 | Folder | Contents |
 | --- | --- |
-| `src/shared` | sprites, commands, checks, palettes, in-betweens, sheets |
+| `src/shared` | sprites, commands, checks, remarks, palettes, in-betweens, sheets |
 | `src/server` | Bun server, SQLite, accounts, queue, export |
-| `src/web` | SolidJS 2 page |
+| `src/web` | SolidJS 2 page: `commands.tsx` has all menus and keys, `session.ts` the open sprites, `ui/marking.tsx` the remarks |
+| `scripts` | development server, building the desktop app |
+| `desktop` | the desktop app: starts the server and shows its page in a window |
 | `tests` | `bun test tests`; no account needed |
+
+## Working on it
+
+| Command | |
+| --- | --- |
+| `bun run dev` | server and a reloading page on http://127.0.0.1:4401 |
+| `bun run typecheck`, `bun test tests` | checks |
+| `bun run desktop` | the desktop app from the sources |
+| `bun run desktop:build` | an installer for the system you are on, in `desktop/release` |
+| `node desktop/smoke.ts <program>` | starts a built app and tries it |
+
+To publish a version, raise `version` in `package.json` and push a tag of the same name, such as `v0.2.0`. GitHub then builds the app on Windows, macOS and Linux, installs and tries each one, and puts them on the release page.

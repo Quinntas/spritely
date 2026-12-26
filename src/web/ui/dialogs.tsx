@@ -1,0 +1,174 @@
+/** Small windows that menus open. */
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import type { SpriteKind } from "../../shared/checks.ts";
+import { type Clip, fromWire, type LoopMode, MAX_SIDE, resizeDoc } from "../../shared/doc.ts";
+import { nameOfColor, paletteColors } from "../../shared/palette.ts";
+import type { Project, SpriteFull } from "../../shared/types.ts";
+import { get, patch, post } from "../api.ts";
+import { attempt, folders, project } from "../state.ts";
+import { SpriteView } from "../view.tsx";
+import { KIND_LABELS } from "./draw-dialog.tsx";
+import type { EditorState } from "./editor-state.ts";
+import { Dialog, Field, NumberInput, plural, Segments } from "./parts.tsx";
+import type { Menu } from "./popup.tsx";
+import { ui } from "./tools.ts";
+
+export const NewProject = (props: { onClose: () => void; onMade: (p: Project) => void }) => {
+  const [name, setName] = createSignal("");
+  const make = () => void attempt(async () => { props.onMade(await post<Project>("/projects", { name: name() })); props.onClose(); });
+  return (
+    <Dialog title="New project" onClose={props.onClose} footer={<button type="button" class="primary" disabled={!name().trim()} onClick={make}>Create</button>}>
+      <form onSubmit={(e) => { e.preventDefault(); if (name().trim()) make(); }}><Field label="Name" hint="Each game has its own style, palette and references."><input autofocus value={name()} onInput={(e) => setName(e.currentTarget.value)} /></Field></form>
+    </Dialog>
+  );
+};
+
+export const Versions = (props: { editor: EditorState; onClose: () => void }) => {
+  const [list, setList] = createSignal<{ id: string; label: string; createdAt: number; doc: SpriteFull["doc"] }[] | undefined>(undefined);
+  onSettled(() => { void attempt(async () => { await props.editor.save(); setList(await get(`/sprites/${props.editor.id}/history`)); }); });
+  return (
+    <Dialog title="Versions" onClose={props.onClose}>
+      <Show when={list()?.length} fallback={<p class="muted">{list() ? "Whenever a take or an older version replaces the drawing, the one before is kept here." : "Reading…"}</p>}>
+        <ul class="takes">
+          <For each={list()}>{(v) => (
+            <li class="take"><SpriteView doc={fromWire(v.doc)} box={64} /><div class="stack tight grow"><strong>{v.label}</strong><span class="muted small">{new Date(v.createdAt).toLocaleString()}</span></div>
+              <button type="button" onClick={() => void attempt(async () => { props.editor.replaced(await post<SpriteFull>(`/history/${v.id}/restore`)); props.onClose(); })}>Bring back</button></li>
+          )}</For>
+        </ul>
+      </Show>
+    </Dialog>
+  );
+};
+
+export const Details = (props: { editor: EditorState; onClose: () => void }) => {
+  const e = untrack(() => props.editor);
+  const doc = () => e.doc()!;
+  const start = untrack(doc);
+  const [size, setSize] = createSignal<[number, number]>([start.w, start.h]);
+  const [ground, setGround] = createSignal(start.pivot.y);
+  const [middle, setMiddle] = createSignal(start.pivot.x);
+  const meta = (what: object) => void attempt(() => patch("/sprites", { ids: [e.id], patch: what }));
+  const done = () => {
+    let next = doc();
+    const [w, h] = size();
+    /* the drawing stays on its ground line and in the middle */
+    if (w !== next.w || h !== next.h) next = resizeDoc(next, w, h, Math.floor((w - next.w) / 2), h - next.h);
+    const pivot = { x: middle() === doc().pivot.x ? next.pivot.x : middle(), y: ground() === doc().pivot.y ? next.pivot.y : ground() };
+    if (pivot.x !== next.pivot.x || pivot.y !== next.pivot.y) next = { ...next, pivot };
+    e.commit(next);
+    props.onClose();
+  };
+  return (
+    <Dialog title="Sprite" onClose={props.onClose} footer={<button type="button" class="primary" onClick={done}>Done</button>}>
+      <div class="stack">
+        <Field label="Name"><input value={e.meta()?.name ?? ""} onChange={(ev) => meta({ name: ev.currentTarget.value })} /></Field>
+        <div class="pair">
+          <Field label="Kind" hint="Decides which checks apply"><select value={e.meta()?.kind} onChange={(ev) => meta({ kind: ev.currentTarget.value as SpriteKind })}><For each={Object.entries(KIND_LABELS)}>{([id, label]) => <option value={id} selected={id === e.meta()?.kind}>{label}</option>}</For></select></Field>
+          <Field label="Folder"><input list="sprite-folders" value={e.meta()?.folder ?? ""} placeholder="None" onChange={(ev) => meta({ folder: ev.currentTarget.value })} /></Field>
+          <datalist id="sprite-folders"><For each={folders()}>{(f) => <option value={f} />}</For></datalist>
+        </div>
+        <Field label="Canvas" hint="The drawing keeps standing at the bottom middle"><span class="row"><NumberInput label="Width" min={1} max={MAX_SIDE} value={size()[0]} onChange={(w) => setSize([w, size()[1]])} /><span>×</span><NumberInput label="Height" min={1} max={MAX_SIDE} value={size()[1]} onChange={(h) => setSize([size()[0], h])} /></span></Field>
+        <div class="pair">
+          <Field label="Ground row" hint="Where the feet stand"><NumberInput min={0} max={MAX_SIDE - 1} value={ground()} onChange={setGround} /></Field>
+          <Field label="Middle column"><NumberInput min={0} max={MAX_SIDE - 1} value={middle()} onChange={setMiddle} /></Field>
+        </div>
+      </div>
+    </Dialog>
+  );
+};
+
+export const ClipDialog = (props: { editor: EditorState; clip: Clip; onClose: () => void }) => {
+  const [name, setName] = createSignal(untrack(() => props.clip.name));
+  const [loop, setLoop] = createSignal<LoopMode>(untrack(() => props.clip.loop));
+  const done = () => { props.editor.setClip(props.clip, { ...props.clip, name: name().trim().replace(/\s+/g, "-") || props.clip.name, loop: loop() }); props.onClose(); };
+  return (
+    <Dialog title={`Tag, frames ${props.clip.from}–${props.clip.to}`} onClose={props.onClose} footer={<><button type="button" onClick={() => { props.editor.setClip(props.clip, undefined); props.onClose(); }}>Remove tag, keep frames</button><button type="button" class="primary" onClick={done}>Save</button></>}>
+      <form class="stack" onSubmit={(e) => { e.preventDefault(); done(); }}>
+        <Field label="Name" hint="The export calls the clip this"><input autofocus value={name()} onInput={(e) => setName(e.currentTarget.value)} /></Field>
+        <Segments label="Plays" value={loop()} onChange={setLoop} options={[{ value: "loop", label: "Loop" }, { value: "once", label: "Once" }, { value: "pingpong", label: "Back and forth" }]} />
+      </form>
+    </Dialog>
+  );
+};
+
+export const LayerDialog = (props: { editor: EditorState; at: number; onClose: () => void }) => {
+  const [name, setName] = createSignal(untrack(() => props.editor.doc()!.layers[props.at].name));
+  const done = () => { if (name().trim()) props.editor.changeLayer(props.at, { name: name().trim() }); props.onClose(); };
+  return (
+    <Dialog title="Layer" onClose={props.onClose} footer={<button type="button" class="primary" onClick={done}>Save</button>}>
+      <form onSubmit={(e) => { e.preventDefault(); done(); }}><Field label="Name"><input autofocus value={name()} onInput={(e) => setName(e.currentTarget.value)} /></Field></form>
+    </Dialog>
+  );
+};
+
+export const DurationDialog = (props: { editor: EditorState; onClose: () => void }) => {
+  const e = untrack(() => props.editor);
+  const [ms, setMs] = createSignal(untrack(() => e.doc()!.frames[e.frame()].ms));
+  const [a, b] = untrack(e.range);
+  const done = () => { e.setMs(ms()); props.onClose(); };
+  return (
+    <Dialog title={a === b ? `Frame ${a}` : `Frames ${a}–${b}`} onClose={props.onClose} footer={<button type="button" class="primary" onClick={done}>Save</button>}>
+      <form onSubmit={(ev) => { ev.preventDefault(); done(); }}>
+        <Field label="Duration" hint="Milliseconds each of them stands"><input autofocus type="number" min={20} max={10000} value={ms()} onInput={(ev) => setMs(Math.min(10_000, Math.max(10, Math.round(Number(ev.currentTarget.value)) || 100)))} /></Field>
+      </form>
+    </Dialog>
+  );
+};
+
+export const BetweenDialog = (props: { editor: EditorState; from: number; to: number; onAsk: (count: number, wish: string) => void; onClose: () => void }) => {
+  const [count, setCount] = createSignal(1);
+  const [wish, setWish] = createSignal("");
+  return (
+    <Dialog title={`Between frame ${props.from} and ${props.to}`} onClose={props.onClose} footer={<>
+      <button type="button" onClick={() => { props.editor.tween(props.from, props.to, count()); props.onClose(); }}>Compute now</button>
+      <button type="button" class="primary" onClick={() => { props.onAsk(count(), wish()); props.onClose(); }}>Have a model draw {count() > 1 ? "them" : "it"}</button>
+    </>}>
+      <div class="stack">
+        <div class="between">
+          <SpriteView doc={props.editor.doc()} frame={props.from} box={96} /><span class="muted">+{count()}</span><SpriteView doc={props.editor.doc()} frame={props.to} box={96} />
+        </div>
+        <Segments label="How many" value={count()} onChange={setCount} options={[1, 2, 3].map((v) => ({ value: v, label: plural(v, "frame") }))} />
+        <p class="muted">Computing moves whole pixels part of the way, at once and free. A model cleans up what that can't: limbs that turn, cloth, hidden parts.</p>
+        <Field label="For the model" hint="Optional"><input value={wish()} onInput={(e) => setWish(e.currentTarget.value)} placeholder="The front leg passes in front" /></Field>
+      </div>
+    </Dialog>
+  );
+};
+
+export const RecolorDialog = (props: { editor: EditorState; from?: string; onClose: () => void }) => {
+  const e = untrack(() => props.editor);
+  const colors = createMemo(() => e.doc()?.colors ?? []);
+  const [from, setFrom] = createSignal(untrack(() => props.from ?? (colors().includes(ui.back) ? ui.back : colors()[0] ?? "")));
+  const [to, setTo] = createSignal(untrack(() => ui.color));
+  const name = (c: string) => (c ? (nameOfColor(project()?.palette ?? [], c) ?? c) : "clear");
+  const pots = (label: string, list: readonly string[], value: () => string, change: (c: string) => void) => (
+    <div class="field"><span class="field-label">{label}: {name(value())}</span>
+      <div class="pots"><For each={list}>{(c) => <button type="button" class={["pot", { on: c === value(), clear: !c }]} style={{ background: c || undefined }} title={name(c)} aria-label={name(c)} aria-pressed={c === value() ? "true" : "false"} onClick={() => change(c)} />}</For></div>
+    </div>
+  );
+  return (
+    <Dialog title="Replace a colour" onClose={props.onClose} footer={<button type="button" class="primary" disabled={from() === to()} onClick={() => { e.recolor(from(), to()); props.onClose(); }}>Replace in every frame</button>}>
+      <div class="stack">
+        {pots("This", untrack(colors), from, setFrom)}
+        {pots("becomes", untrack(() => ["", ...new Set([...paletteColors(project()?.palette ?? []), ui.color].filter(Boolean))]), to, setTo)}
+      </div>
+    </Dialog>
+  );
+};
+
+const MOUSE: [string, string][] = [
+  ["Left / right button", "Draw with the first / second colour"], ["Wheel", "Zoom"], ["Space or middle button and drag", "Move the view"], ["Alt and click", "Take the colour there"], ["Shift and click", "Pencil: a line from the last point"],
+  ["Shift, Alt while selecting", "Add to, take from the selection"], ["Right click on a frame or layer", "Its menu"], ["Shift and click on frames", "Choose several"],
+];
+export const HelpDialog = (props: { menus: Menu[]; onClose: () => void }) => {
+  const tools: [string, string][] = [["B", "Pencil"], ["E", "Eraser"], ["I", "Eyedropper"], ["G", "Paint bucket"], ["L", "Line"], ["U / Shift+U", "Rectangle / ellipse"], ["M / Q / W", "Select: rectangle, lasso, wand"], ["V", "Move the drawing"], ["H / Z", "Move the view / zoom"], ["Shift+P", "Hand, shoulder and grip points"], ["X", "Swap colours"], ["+ / -", "Brush size"], ["1 – 6", "Zoom to 1×, 2×, 4× … 32×"], ["Arrows", "Move the selection, or go through frames"], ["Alt+Arrows", "Move whole frames"]];
+  const group = (title: string, list: [string, string][]) => <section><h3>{title}</h3><dl><For each={list}>{([k, what]) => <div><dt>{what}</dt><dd><kbd>{k}</kbd></dd></div>}</For></dl></section>;
+  return (
+    <Dialog title="Keys and mouse" wide onClose={props.onClose}>
+      <div class="keys">
+        {group("Tools", tools)}{group("Mouse", MOUSE)}
+        <For each={untrack(() => props.menus).map((m) => [m.label, m.items.flatMap((i): [string, string][] => (typeof i === "object" && "run" in i && i.keys ? [[i.keys, i.label]] : []))] as const).filter((m) => m[1].length)}>{([label, list]) => group(label, list as [string, string][])}</For>
+      </div>
+    </Dialog>
+  );
+};

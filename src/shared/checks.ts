@@ -27,15 +27,17 @@ export interface CheckContext {
   figure?: number;
 }
 
-const neighbours = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
-
 export const strayPixels = (px: Uint8Array, w: number, h: number): [number, number][] => {
   const out: [number, number][] = [];
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      if (!px[y * w + x]) continue;
-      if (!neighbours.some(([dx, dy]) => x + dx >= 0 && y + dy >= 0 && x + dx < w && y + dy < h && px[(y + dy) * w + x + dx]))
-        out.push([x, y]);
+      const i = y * w + x;
+      if (!px[i]) continue;
+      const l = x > 0, r = x < w - 1;
+      if ((l && px[i - 1]) || (r && px[i + 1])) continue;
+      if (y > 0 && (px[i - w] || (l && px[i - w - 1]) || (r && px[i - w + 1]))) continue;
+      if (y < h - 1 && (px[i + w] || (l && px[i + w - 1]) || (r && px[i + w + 1]))) continue;
+      out.push([x, y]);
     }
   return out;
 };
@@ -44,6 +46,8 @@ const median = (values: number[]): number => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
 };
+
+const solidIn = (px: Uint8Array): number => { let n = 0; for (let i = 0; i < px.length; i++) if (px[i]) n++; return n; };
 
 const spread = (values: number[]): number => Math.max(...values) - Math.min(...values);
 
@@ -71,38 +75,44 @@ export const pixelSize = (frames: readonly Uint8Array[], w: number, h: number): 
 };
 
 /** For each row the sideways shift that best maps it on the next frame, or undefined for an empty or changed row. */
-const rowShifts = (a: Uint8Array, b: Uint8Array, w: number, h: number): (number | undefined)[] =>
-  Array.from({ length: h }, (_, y) => {
+const SHIFTS = [0, 1, -1, 2, -2, 3, -3];
+const rowShifts = (a: Uint8Array, b: Uint8Array, w: number, h: number): (number | undefined)[] => {
+  const out = new Array<number | undefined>(h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
     let solid = 0;
-    for (let x = 0; x < w; x++) if (a[y * w + x]) solid++;
-    if (solid < 4) return undefined;
-    let best: number | undefined;
+    let same = true;
+    for (let i = row; i < row + w; i++) { if (a[i]) solid++; if (a[i] !== b[i]) same = false; }
+    if (solid < 4) continue;
+    if (same) { out[y] = 0; continue; }
     let bestMiss = Math.max(1, solid * 0.12);
-    for (const d of [0, 1, -1, 2, -2, 3, -3]) {
+    for (const d of SHIFTS) {
       let miss = 0;
-      for (let x = -3; x < w + 3; x++) {
-        const from = x >= 0 && x < w ? a[y * w + x] : 0;
-        const to = x + d >= 0 && x + d < w ? b[y * w + x + d] : 0;
+      for (let x = -3; x < w + 3 && miss < bestMiss; x++) {
+        const from = x >= 0 && x < w ? a[row + x] : 0;
+        const to = x + d >= 0 && x + d < w ? b[row + x + d] : 0;
         if (from !== to) miss++;
       }
-      if (miss < bestMiss) { bestMiss = miss; best = d; }
+      if (miss < bestMiss) { bestMiss = miss; out[y] = d; }
     }
-    return best;
-  });
+  }
+  return out;
+};
 
 export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
   const { w, h } = doc;
   const out: Finding[] = [];
-  const pictures = doc.frames.map((_, i) => flatten(doc, i));
+  const pictures = doc.frames.map((f, i) => (f.cels.length === 1 && !doc.layers[0].hidden ? f.cels[0] : flatten(doc, i)));
   const boxes = pictures.map((px) => contentBox(px, w, h));
   const empty = boxes.flatMap((b, i) => (b ? [] : [i]));
   if (empty.length === doc.frames.length) return [{ code: "empty", severity: "error", text: "Nothing is drawn yet." }];
-  if (empty.length)
+  /* an effect may fade to nothing */
+  if (empty.length && context.kind !== "effect")
     out.push({ code: "empty-frame", severity: "error", text: `${list(empty)} ${empty.length > 1 ? "are" : "is"} empty.`, frames: empty });
 
   /* colour */
   const used = new Uint8Array(256);
-  for (const px of pictures) for (const v of px) used[v] = 1;
+  for (const px of pictures) for (let i = 0; i < px.length; i++) used[px[i]] = 1;
   const colors = doc.colors.filter((_, i) => used[i + 1]);
   const ramps = context.ramps ?? [];
   if (context.lock && ramps.length) {
@@ -112,7 +122,7 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
   }
   if (context.kind !== "effect" && colors.length) {
     const light = colors.map((c) => labOf(c)[0]);
-    const pixels = pictures.reduce((sum, px) => sum + px.reduce((n, v) => n + (v ? 1 : 0), 0), 0) / pictures.length;
+    const pixels = pictures.reduce((sum, px) => sum + solidIn(px), 0) / pictures.length;
     if (pixels > 90 && spread(light) < 0.35)
       out.push({ code: "flat", severity: "warn", text: "The lightest and darkest tones are close together, so it reads as washed out." });
     else if (pixels > 90 && colors.length < 5)
@@ -161,11 +171,13 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
   }
 
   /* motion, clip by clip */
-  const clips = doc.clips.length ? doc.clips : doc.frames.length > 1 ? [{ name: "all", from: 0, to: doc.frames.length - 1, loop: "loop" as const }] : [];
+  const alive = context.kind === "character" || context.kind === "creature";
+  /* many frames without clips are a sheet of poses, not one movement */
+  const clips = doc.clips.length ? doc.clips : doc.frames.length > 1 && doc.frames.length <= 16 ? [{ name: "all", from: 0, to: doc.frames.length - 1, loop: "loop" as const }] : [];
   for (const clip of clips) {
     const order = playOrder({ ...clip, loop: "once" }).filter((i) => boxes[i]);
     if (order.length < 2) continue;
-    const grounded = context.kind !== "effect" && !/jump|fall|fly|swim|climb|air|hover|die|death|sleep/i.test(clip.name);
+    const grounded = alive && (doc.clips.length ? /walk|run|idle|stand|step|breathe|blink|talk|sneak|crouch|use/i.test(clip.name) : true);
     if (grounded) {
       const feet = order.map((i) => boxes[i]!.y1);
       const floor = median(feet);
@@ -174,7 +186,7 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
         out.push({ code: "baseline", severity: "warn", fix: "baseline", frames: off, text: `${clip.name}: the feet leave the ground line in ${list(off).toLowerCase()}.` });
     }
     /* reach: how far anything goes beyond the usual outline */
-    if (order.length >= 3 && context.kind !== "effect") {
+    if (order.length >= 3 && alive) {
       const left = median(order.map((i) => boxes[i]!.x0));
       const right = median(order.map((i) => boxes[i]!.x1));
       /* a swing is meant to reach */
@@ -203,7 +215,7 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
     const same = pairs.flatMap(([, b], n) => (change[n] === 0 ? [b] : []));
     if (same.length && order.length > 1)
       out.push({ code: "duplicate", severity: "warn", fix: "duplicates", frames: same, text: `${clip.name}: ${list(same).toLowerCase()} repeat${same.length > 1 ? "" : "s"} the frame before.` });
-    if (order.length >= 4) {
+    if (order.length >= 4 && alive) {
       const usual = median(change);
       const jumps = pairs.flatMap(([, b], n) => (change[n] > Math.max(0.3, usual * 2.1) ? [b] : []));
       if (jumps.length && jumps.length < order.length / 2)

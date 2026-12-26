@@ -2,6 +2,7 @@ import { createSignal, For, Show, untrack } from "solid-js";
 import { DEFAULT_EXPORT, type ExportOptions } from "../../shared/types.ts";
 import type { SheetLayout } from "../../shared/sheet.ts";
 import { download, patch, post } from "../api.ts";
+import { desktop } from "../desktop.ts";
 import { attempt, project, state, toast } from "../state.ts";
 import { Check, Dialog, Field, NumberInput, plural } from "./parts.tsx";
 
@@ -64,7 +65,7 @@ export const ExportDialog = (props: { ids: string[]; onClose: () => void }) => {
         </div>
         <Check checked={options().folders} onChange={(folders) => change({ folders })}>Keep folders</Check>
         <Field label="Folder on this computer" hint="Files with the same name are replaced.">
-          <input placeholder="C:\games\mine\assets" value={dir()} onInput={(e) => setDir(e.currentTarget.value)} />
+          <span class="row"><input class="grow" placeholder="C:\games\mine\assets" value={dir()} onInput={(e) => setDir(e.currentTarget.value)} /><Show when={desktop}>{(d) => <button type="button" onClick={() => void d().chooseFolder(dir()).then((chosen) => { if (chosen) setDir(chosen); })}>Browse…</button>}</Show></span>
         </Field>
       </div>
     </Dialog>

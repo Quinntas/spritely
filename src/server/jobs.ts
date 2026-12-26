@@ -219,7 +219,10 @@ export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams): { do
     changed = range(from + 1, count);
     split("inbetween", changed, [from, to > from ? to + count : to]);
   } else {
-    changed = params.frames?.length ? params.frames.filter((f) => doc.frames[f]) : range(0, doc.frames.length);
+    /* remarks say themselves which frames they are about */
+    const asked = params.remarks?.length ? (params.remarks.every((r) => r.frames) ? [...new Set(params.remarks.flatMap((r) => r.frames!))].sort((a, b) => a - b) : undefined) : params.frames;
+    const known = asked?.filter((f) => doc.frames[f]);
+    changed = known?.length ? known : range(0, doc.frames.length);
     split("edit", changed, [0]);
   }
   for (let pass = 0; pass < params.passes; pass++) split("review", changed, [0]);
@@ -322,6 +325,7 @@ const taskFor = (job: Job, doc: SpriteDoc, step: Step): Task => {
   return {
     project, name: meta.name, kind: meta.kind, brief: meta.brief, instructions: job.params.instructions, doc, editable: step.editable, mode: step.mode,
     context: step.context, plan: planned, examples, pictures,
+    remarks: (job.params.remarks ?? []).map((r) => ({ ...r, at: Math.min(r.at, doc.frames.length - 1) })).filter((r) => !r.frames || r.frames.some((f) => step.editable.includes(f))),
     turnedDown: store.listTakes(job.spriteId).filter((t) => t.status === "rejected" && t.remark).map((t) => t.remark).slice(0, 6),
   };
 };

@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import type { SpriteKind } from "../shared/checks.ts";
-import { type DocWire, fromWire, newDoc } from "../shared/doc.ts";
+import { type DocWire, fromWire, MAX_SIDE, newDoc } from "../shared/doc.ts";
 import { PROVIDERS, type ProviderId } from "../shared/models.ts";
 import { normalizeHex, parsePalette, type Ramp } from "../shared/palette.ts";
+import { readRemarks } from "../shared/remarks.ts";
 import { DEFAULT_EXPORT, type ExportOptions, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
 import { publish, subscribe } from "./bus.ts";
 import * as credentials from "./credentials.ts";
@@ -11,10 +12,13 @@ import * as store from "./db.ts";
 import { buildExport, fileName, writeFiles, zip } from "./export.ts";
 import * as jobs from "./jobs.ts";
 import { readModels } from "./llm.ts";
+import { lockData } from "./lock.ts";
 import { finishChatGpt, finishOpenRouter, startChatGpt, startOpenRouter } from "./oauth.ts";
 
 const PORT = Number(process.env.PORT ?? 4400);
-const DIST = join(import.meta.dir, "../../dist");
+const DIST = process.env.SPRITELY_DIST ?? join(import.meta.dir, "../../dist");
+const DESKTOP = !!process.env.SPRITELY_DESKTOP;
+lockData();
 
 class Bad extends Error {}
 type Handler = (context: { params: string[]; body: any; url: URL; request: Request }) => unknown;
@@ -63,11 +67,22 @@ const projectPatch = (b: any): Partial<Project> => ({
   ...(b.exportDir !== undefined ? { exportDir: str(b.exportDir, 500).trim() } : {}),
 });
 on("POST /projects", ({ body }) => store.createProject(str(body.name, 80).trim() || "Untitled", projectPatch(body)));
+/** Checks every sprite again, a few at a time so that the server stays quick meanwhile. */
+const rechecking = new Map<string, number>();
+const recheckAll = async (projectId: string) => {
+  const turn = (rechecking.get(projectId) ?? 0) + 1;
+  rechecking.set(projectId, turn);
+  for (const { id } of store.listSprites(projectId)) {
+    if (rechecking.get(projectId) !== turn) return;
+    try { for (const changed of store.recheck(store.getProject(projectId), id)) announce(changed); } catch { /* deleted meanwhile */ }
+    await Bun.sleep(0);
+  }
+};
 on("PATCH /projects/:id", ({ params: [id], body }) => {
   const project = store.saveProject({ ...store.getProject(id), ...projectPatch(body) });
   publish({ type: "project", project });
   if (body.palette !== undefined || body.lock !== undefined || body.figure !== undefined)
-    for (const id of store.recheck(project)) announce(id);
+    recheckAll(project.id);
   return project;
 });
 on("DELETE /projects/:id", ({ params: [id] }) => {
@@ -91,7 +106,17 @@ on("POST /palette", async ({ body }) => {
 
 /* ---- sprites ---- */
 
-on("POST /docs", ({ body }) => Object.fromEntries(ids(body).flatMap((id) => { try { const s = store.getSprite(id); return [[id, { rev: s.rev, doc: s.doc }]]; } catch { return []; } })));
+/* what the library shows of a long sheet is the beginning of its first clip */
+const SHORT = 24;
+on("POST /docs", ({ body }) => Object.fromEntries(ids(body).flatMap((id) => {
+  try {
+    const s = store.getSprite(id);
+    const doc = s.doc.frames.length > SHORT * 1.5
+      ? { ...s.doc, frames: s.doc.frames.slice(0, SHORT), clips: s.doc.clips.filter((c) => c.from < SHORT).map((c) => ({ ...c, to: Math.min(c.to, SHORT - 1) })) }
+      : s.doc;
+    return [[id, { rev: s.rev, doc }]];
+  } catch { return []; }
+})));
 on("GET /sprites/:id", ({ params: [id] }) => store.getSprite(id));
 
 interface BatchBody {
@@ -106,8 +131,8 @@ on("POST /sprites/batch", ({ body }: { body: BatchBody } & any) => {
   const project = store.getProject(input.projectId);
   const made = input.items.map((item) => {
     const k = kind(item.kind);
-    const w = int(item.w, 1, 256, 16);
-    const h = int(item.h, 1, 256, 16);
+    const w = int(item.w, 1, MAX_SIDE, 16);
+    const h = int(item.h, 1, MAX_SIDE, 16);
     const doc = newDoc(w, h);
     /* two rows stay free under a figure for the outline of a planted foot */
     if (k === "character" || k === "creature") doc.pivot.y = Math.max(0, h - 3);
@@ -124,7 +149,8 @@ const queue = (spriteIds: string[], draw: { choices: ModelChoice[]; variants: nu
   if (work.length > 600) throw new Bad("That is more than 600 drawings at once. Choose fewer.");
   const kindOf = ["draw", "edit", "animate", "inbetween", "fix"].includes(draw.kind ?? "") ? (draw.kind as "draw") : "draw";
   const p = draw.params ?? ({} as JobParams);
-  const params: JobParams = { ...p, instructions: str(p.instructions), passes: int(p.passes, 0, 4, 1) };
+  const remarks = readRemarks(p.remarks);
+  const params: JobParams = { ...p, instructions: str(p.instructions), passes: int(p.passes, 0, 4, 1), remarks: remarks.length ? remarks : undefined };
   return work.map(({ spriteId, choice }) => jobs.enqueue({ spriteId, kind: kindOf, params, choice }));
 };
 
@@ -284,6 +310,7 @@ on("GET /openrouter/callback", async ({ url }) => {
   changed();
   jobs.wake(saved.id);
   void refreshModels(saved.id).catch(() => {});
+  if (DESKTOP) return new Response('<!doctype html><meta charset="utf-8"><title>Spritely</title><body style="font:16px system-ui;max-width:32rem;margin:20vh auto;padding:0 1rem"><h1 style="font-size:1.4rem">OpenRouter is connected</h1><p>You can close this tab and go back to Spritely.</p>', { headers: { "content-type": "text/html; charset=utf-8" } });
   return Response.redirect("/#/models", 302);
 });
 
@@ -377,3 +404,10 @@ export const server = Bun.serve({
 
 jobs.resume();
 console.log(`Spritely is ready at http://127.0.0.1:${server.port}`);
+
+/* the desktop app holds the other end of the input; when that is gone, so is the app */
+if (DESKTOP) void (async () => {
+  for await (const _ of Bun.stdin.stream()) { /* nothing is said there */ }
+  await Promise.race([server.stop(), Bun.sleep(1500)]);
+  process.exit(0);
+})();

@@ -1,0 +1,83 @@
+# Builds the desktop app, installs it as a person would, and tries it. A tag such as v0.2.0 also publishes it.
+name: Desktop app
+on:
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, runs-on: windows-latest }
+          - { name: mac-arm64, runs-on: macos-latest }
+          - { name: mac-x64, runs-on: macos-15-intel }
+          - { name: linux, runs-on: ubuntu-latest }
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.5.0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: bun install --frozen-lockfile
+      - run: bun run desktop:build
+
+      - name: Install and try it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process -Wait desktop/release/Spritely-Windows-x64.exe -ArgumentList '/S'
+          node desktop/smoke.ts "$env:LOCALAPPDATA/Programs/Spritely/Spritely.exe" smoke.png
+      - name: Install and try it (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/spritely desktop/release/Spritely-macOS-*.dmg
+          cp -R /tmp/spritely/Spritely.app /Applications/
+          hdiutil detach /tmp/spritely
+          codesign --verify --deep --strict /Applications/Spritely.app
+          node desktop/smoke.ts /Applications/Spritely.app/Contents/MacOS/Spritely smoke.png
+      - name: Install and try it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb ./desktop/release/Spritely-Linux-amd64.deb
+          xvfb-run -a -s "-screen 0 1600x1000x24" node desktop/smoke.ts /opt/Spritely/spritely smoke.png
+      - name: Try the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          # most distributions allow this; Ubuntu does not, which is why it gets the .deb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          chmod +x desktop/release/Spritely-Linux-x86_64.AppImage
+          xvfb-run -a -s "-screen 0 1600x1000x24" node desktop/smoke.ts desktop/release/Spritely-Linux-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: picture-${{ matrix.name }}, path: smoke.png, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.name }}
+          path: |
+            desktop/release/Spritely-*.exe
+            desktop/release/Spritely-*.dmg
+            desktop/release/Spritely-*.deb
+            desktop/release/Spritely-*.AppImage
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: app-*, merge-multiple: true, path: files }
+      - run: cd files && sha256sum * > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Spritely ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }

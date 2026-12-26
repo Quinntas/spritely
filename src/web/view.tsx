@@ -1,6 +1,7 @@
 /** Drawing sprites on screen: cached pictures, one clock for everything that moves. */
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onSettled } from "solid-js";
+import { marking, surface } from "./surfaces.ts";
 import { type Clip, colorWords, flatten, type Frame, playOrder, type SpriteDoc } from "../shared/doc.ts";
 
 const pictures = new WeakMap<Frame, { colors: string[]; layers: unknown; image: ImageData }>();
@@ -81,6 +82,8 @@ export interface SpriteViewProps {
   class?: string;
   style?: JSX.CSSProperties;
   label?: string;
+  /** Whose picture it is, so that remarks can be made on it. */
+  of?: { sprite: string; take?: string };
 }
 
 export const SpriteView = (props: SpriteViewProps) => {
@@ -94,9 +97,11 @@ export const SpriteView = (props: SpriteViewProps) => {
   };
   onSettled(() => onSeen(canvas, setVisible));
   createEffect(
-    () => [props.doc, props.frame, props.clip, props.speed ?? 1, props.tick, visible()] as const,
-    ([doc, frame, clip, speed, tick, on]) => {
+    () => [props.doc, props.frame, props.clip, props.speed ?? 1, props.tick, visible(), marking() && !!props.of] as const,
+    ([doc, frame, clip, speed, tick, on, held]) => {
       if (!doc || !on) return;
+      /* what one points at stands still */
+      if (held && shown >= 0 && shown < doc.frames.length) return draw(doc, frame ?? shown, tick !== undefined);
       shown = -1;
       if (frame !== undefined) return draw(doc, frame, tick !== undefined);
       const range = clip ?? doc.clips[0] ?? { from: 0, to: doc.frames.length - 1, loop: "loop" as const, name: "" };
@@ -109,6 +114,13 @@ export const SpriteView = (props: SpriteViewProps) => {
       });
     },
   );
+  onSettled(() => {
+    const flat = (x: number, y: number, back: boolean): [number, number] => {
+      const r = canvas.getBoundingClientRect();
+      return back ? [r.left + (x / canvas.width) * r.width, r.top + (y / canvas.height) * r.height] : [((x - r.left) / r.width) * canvas.width, ((y - r.top) / r.height) * canvas.height];
+    };
+    return surface(canvas, { of: () => props.of, doc: () => props.doc, frame: () => Math.max(0, shown), toArt: (x, y) => flat(x, y, false), toPage: (x, y) => flat(x, y, true) });
+  });
   const size = () => {
     const doc = props.doc;
     if (!doc) return { width: "0px", height: "0px" };

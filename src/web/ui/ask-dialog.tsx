@@ -1,9 +1,8 @@
 /** The same request for several sprites: draw again, change, or add an animation. */
 import { createSignal, For, Show, untrack } from "solid-js";
 import { CLIP_IDEAS } from "../../shared/templates.ts";
-import type { ModelChoice } from "../../shared/types.ts";
 import { post } from "../api.ts";
-import { attempt, keepChoices, lastChoices, toast } from "../state.ts";
+import { attempt, choices, setChoices, toast } from "../state.ts";
 import { Dialog, Field, ModelPicker, NumberInput, plural, Segments } from "./parts.tsx";
 import { ReferencePicker } from "./references.tsx";
 
@@ -13,7 +12,6 @@ export const AskDialog = (props: { ids: string[]; kind?: AskKind; onClose: () =>
   const [kind, setKind] = createSignal<AskKind>(untrack(() => props.kind ?? "edit"));
   const [wish, setWish] = createSignal("");
   const [clip, setClip] = createSignal(CLIP_IDEAS[0].name);
-  const [choices, setChoices] = createSignal<ModelChoice[]>(lastChoices());
   const [variants, setVariants] = createSignal(1);
   const [passes, setPasses] = createSignal(1);
   const [references, setReferences] = createSignal<string[]>([]);
@@ -23,7 +21,6 @@ export const AskDialog = (props: { ids: string[]; kind?: AskKind; onClose: () =>
       ids: props.ids, kind: kind(), choices: choices(), variants: variants(),
       params: { instructions: wish(), passes: passes(), referenceIds: references(), ...(kind() === "animate" ? { clips: [CLIP_IDEAS.find((c) => c.name === clip())] } : {}) },
     });
-    keepChoices(choices());
     toast(`${plural(total(), "drawing")} started. They arrive as takes to choose from.`);
     props.onClose();
   });

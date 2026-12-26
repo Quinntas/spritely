@@ -53,6 +53,10 @@ create table if not exists credentials (
 `);
 
 type Row = Record<string, any>;
+
+/* drawings are written compressed; those from before that are plain text */
+const packDoc = (doc: SpriteDoc): Uint8Array => Bun.zstdCompressSync(JSON.stringify(toWire(doc)));
+const readDoc = (stored: string | Uint8Array): DocWire => JSON.parse(typeof stored === "string" ? stored : Bun.zstdDecompressSync(stored).toString());
 const now = () => Date.now();
 
 export class NotFound extends Error {}
@@ -104,7 +108,7 @@ export const listSprites = (projectId: string): SpriteMeta[] =>
 export const getMeta = (id: string): SpriteMeta => toMeta(must(db.query<Row, [string]>(`select ${META} from sprites where id = ?`).get(id), "sprite"));
 export const getSprite = (id: string): SpriteFull => {
   const r = must(db.query<Row, [string]>(`select ${META}, doc from sprites where id = ?`).get(id), "sprite");
-  return { ...toMeta(r), doc: JSON.parse(r.doc) as DocWire };
+  return { ...toMeta(r), doc: readDoc(r.doc) };
 };
 export const getDoc = (id: string): SpriteDoc => fromWire(getSprite(id).doc);
 
@@ -115,7 +119,7 @@ export const createSprite = (input: { projectId: string; name: string; folder?: 
   const findings = runChecks(input.doc, contextFor(input.kind, getProject(input.projectId))).length;
   db.query(`insert into sprites (id, project_id, name, folder, kind, status, example, brief, w, h, frames, findings, doc, rev, created_at, updated_at)
     values (?,?,?,?,?,'draft',0,?,?,?,?,?,?,1,?,?)`)
-    .run(id, input.projectId, input.name, input.folder ?? "", input.kind, input.brief ?? "", input.doc.w, input.doc.h, input.doc.frames.length, findings, JSON.stringify(toWire(input.doc)), now(), now());
+    .run(id, input.projectId, input.name, input.folder ?? "", input.kind, input.brief ?? "", input.doc.w, input.doc.h, input.doc.frames.length, findings, packDoc(input.doc), now(), now());
   return getMeta(id);
 };
 
@@ -127,7 +131,7 @@ export const saveDoc = (id: string, doc: SpriteDoc, rev?: number): SpriteMeta =>
   if (rev !== undefined && rev !== meta.rev) throw new Conflict("This sprite was changed somewhere else");
   const findings = runChecks(doc, contextFor(meta.kind, getProject(meta.projectId))).length;
   db.query("update sprites set doc = ?, w = ?, h = ?, frames = ?, findings = ?, rev = rev + 1, updated_at = ? where id = ?")
-    .run(JSON.stringify(toWire(doc)), doc.w, doc.h, doc.frames.length, findings, now(), id);
+    .run(packDoc(doc), doc.w, doc.h, doc.frames.length, findings, now(), id);
   return getMeta(id);
 };
 
@@ -150,17 +154,17 @@ export const remember = (spriteId: string, label: string): void => {
 };
 export const listHistory = (spriteId: string): HistoryEntry[] =>
   db.query<Row, [string]>("select * from history where sprite_id = ? order by created_at desc, rowid desc").all(spriteId)
-    .map((r) => ({ id: r.id, label: r.label, createdAt: r.created_at, doc: JSON.parse(r.doc) }));
+    .map((r) => ({ id: r.id, label: r.label, createdAt: r.created_at, doc: readDoc(r.doc) }));
 export const getHistory = (id: string): { spriteId: string; doc: SpriteDoc } => {
   const r = must(db.query<Row, [string]>("select * from history where id = ?").get(id), "version");
-  return { spriteId: r.sprite_id, doc: fromWire(JSON.parse(r.doc)) };
+  return { spriteId: r.sprite_id, doc: fromWire(readDoc(r.doc)) };
 };
 
 /* ---- takes ---- */
 
 const toTake = (r: Row): Take => ({
   id: r.id, spriteId: r.sprite_id, ...(r.job_id ? { jobId: r.job_id } : {}), label: r.label, note: r.note, status: r.status,
-  remark: r.remark, createdAt: r.created_at, doc: JSON.parse(r.doc), findings: JSON.parse(r.findings),
+  remark: r.remark, createdAt: r.created_at, doc: readDoc(r.doc), findings: JSON.parse(r.findings),
 });
 export const listTakes = (spriteId: string): Take[] =>
   db.query<Row, [string]>("select * from takes where sprite_id = ? order by created_at desc, rowid desc").all(spriteId).map(toTake);
@@ -168,7 +172,7 @@ export const getTake = (id: string): Take => toTake(must(db.query<Row, [string]>
 export const createTake = (t: Omit<Take, "id" | "createdAt" | "doc"> & { doc: SpriteDoc }): Take => {
   const id = uid();
   db.query("insert into takes values (?,?,?,?,?,?,?,?,?,?)")
-    .run(id, t.spriteId, t.jobId ?? null, t.label, t.note, t.status, t.remark, JSON.stringify(toWire(t.doc)), JSON.stringify(t.findings), now());
+    .run(id, t.spriteId, t.jobId ?? null, t.label, t.note, t.status, t.remark, packDoc(t.doc), JSON.stringify(t.findings), now());
   return getTake(id);
 };
 export const patchTake = (id: string, patch: Partial<Pick<Take, "status" | "remark">>): Take => {
@@ -216,7 +220,7 @@ if (listProjects().length === 0) createProject("My game");
 
 /** Runs the checks again after the palette or the sizes changed. Returns the sprites whose count moved. */
 export const recheck = (project: Project, only?: string): string[] =>
-  listSprites(project.id).filter((s) => !only || s.id === only).flatMap((s) => {
+  (only ? [getMeta(only)] : listSprites(project.id)).flatMap((s) => {
     const n = runChecks(getDoc(s.id), contextFor(s.kind, project)).length;
     if (n === s.findings) return [];
     db.query("update sprites set findings = ? where id = ?").run(n, s.id);

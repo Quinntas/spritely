@@ -3,6 +3,7 @@ import type { Finding, SpriteKind } from "./checks.ts";
 import type { DocWire, LoopMode } from "./doc.ts";
 import type { Effort, ModelInfo, ProviderId } from "./models.ts";
 import type { Ramp } from "./palette.ts";
+import type { Remark } from "./remarks.ts";
 import type { SheetLayout } from "./sheet.ts";
 
 export interface Project {
@@ -64,6 +65,8 @@ export interface JobParams {
   /** Times the model looks at its own drawing and corrects it. */
   passes: number;
   referenceIds?: string[];
+  /** Places marked on the picture, with what is wrong there. */
+  remarks?: Remark[];
 }
 
 export interface Job {

@@ -46,7 +46,7 @@ export interface DocWire extends Omit<SpriteDoc, "frames"> {
   frames: (Omit<Frame, "cels"> & { cels: string[] })[];
 }
 
-export const MAX_SIDE = 256;
+export const MAX_SIDE = 1024;
 export const MAX_FRAMES = 240;
 export const MAX_COLORS = 255;
 
@@ -251,10 +251,25 @@ export const unpackCel = (text: string, size: number): Uint8Array => {
   return out;
 };
 
-export const toWire = (doc: SpriteDoc): DocWire => ({
-  ...doc,
-  frames: doc.frames.map((f) => ({ ...f, cels: f.cels.map(packCel) })),
-});
+/** A picture that was already written, in an earlier frame or layer, is only named: "=3.0" is frame 3, layer 0. */
+export const toWire = (doc: SpriteDoc): DocWire => {
+  const known = new Map<string, string>();
+  const packed = new WeakMap<Uint8Array, string>();
+  return {
+    ...doc,
+    frames: doc.frames.map((f, i) => ({
+      ...f,
+      cels: f.cels.map((cel, layer) => {
+        let text = packed.get(cel);
+        if (text === undefined) { text = packCel(cel); packed.set(cel, text); }
+        const before = known.get(text);
+        if (before && before.length < text.length) return before;
+        if (!before) known.set(text, `=${i}.${layer}`);
+        return text;
+      }),
+    })),
+  };
+};
 
 /** Reads a stored or received document, refusing shapes that would break the editor. */
 export const fromWire = (wire: DocWire): SpriteDoc => {
@@ -273,12 +288,15 @@ export const fromWire = (wire: DocWire): SpriteDoc => {
     layers: wire.layers.map((l) => ({ id: String(l.id), name: String(l.name), ...(l.hidden ? { hidden: true } : {}) })),
     clips: (wire.clips ?? []).filter((c) => c.from >= 0 && c.to >= c.from && c.to < wire.frames.length).map((c) => ({ ...c })),
     pivot: wire.pivot ?? { x: Math.floor(w / 2), y: h - 1 },
-    frames: wire.frames.map((f) => ({
+    frames: wire.frames.map((f, index) => ({
       id: String(f.id),
       ms: Math.min(10000, Math.max(10, Number(f.ms) || 120)),
       anchors: f.anchors ?? {},
       cels: wire.layers.map((_, i) => {
-        const cel = unpackCel(f.cels[i] ?? "", w * h);
+        let text = f.cels[i] ?? "";
+        const same = /^=(\d+)\.(\d+)$/.exec(text);
+        if (same) text = Number(same[1]) <= index ? (wire.frames[Number(same[1])].cels[Number(same[2])] ?? "") : "";
+        const cel = unpackCel(text.startsWith("=") ? "" : text, w * h);
         for (let p = 0; p < cel.length; p++) if (cel[p] > wire.colors.length) cel[p] = 0;
         return cel;
       }),

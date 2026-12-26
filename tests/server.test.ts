@@ -157,6 +157,36 @@ test("variants become takes to choose from, remarks reach the next one, in-betwe
   expect((await api("GET", `/sprites/${sprite.id}/history`)).length).toBe(1);
 });
 
+test("marks on a picture reach the model as words and as a picture, step by step", async () => {
+  const { sprite, jobs } = await make("Marked");
+  await until(jobs[0].id, "done");
+  model.requests.length = 0;
+  const remarks = [
+    { id: "a", text: "The hat is too tall", at: 2, frames: [2], strokes: [[[8, 3], [14, 3], [14, 6]]], spans: [] },
+    { id: "b", text: "  ", at: 0, strokes: [], spans: [] },
+    { id: "c", text: "Show the belt", at: 90, frames: [4], strokes: [], spans: [[14, 7, 14]] },
+  ];
+  const [edit] = await api<Job[]>("POST", "/jobs", { ids: [sprite.id], kind: "edit", choices: [choice()], variants: 1, params: { instructions: "", passes: 0, remarks } });
+  const done = await until(edit.id, "done", "failed");
+  expect(done.status).toBe("done");
+  const [seen] = model.requests;
+  expect(seen.images).toBeGreaterThan(0);
+  expect(seen.text).toContain("Marked by the person");
+  expect(seen.text).toContain("1. marked on frame 2 (walk); x 8-14, y 3-6");
+  expect(seen.text).toContain("The hat is too tall");
+  expect(seen.text).toContain("Show the belt");
+  /* only the frames the remarks are about may change */
+  expect(seen.text).toMatch(/only frames 2, 4\./);
+  /* the sprite itself waits for the person */
+  expect((await api<Take[]>("GET", `/sprites/${sprite.id}/takes`)).find((t) => t.id === done.takeId)!.status).toBe("open");
+});
+
+test("two servers can't use the same folder", async () => {
+  const second = Bun.spawn(["bun", "src/server/main.ts"], { env: { ...process.env, PORT: "0", SPRITELY_DATA: data }, stdout: "pipe", stderr: "pipe" });
+  expect(await second.exited).toBe(75);
+  expect(await new Response(second.stderr).text()).toContain("Another Spritely is using");
+});
+
 test("exports many sprites at once, as a download and into a folder", async () => {
   const sprites: SpriteMeta[] = (await api("GET", `/projects/${project}`)).sprites.filter((s: SpriteMeta) => s.frames > 1);
   const options = { sheet: true, data: true, frames: true, gif: true, text: true, atlas: true, scale: 2 };

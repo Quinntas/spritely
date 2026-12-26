@@ -3,9 +3,10 @@ import { type Finding, runChecks, type SpriteKind } from "../shared/checks.ts";
 import { flatten, type SpriteDoc } from "../shared/doc.ts";
 import type { PlanClip } from "../shared/templates.ts";
 import { encodeFrames, encodeKeys } from "../shared/script.ts";
+import { describeRemark, type Remark } from "../shared/remarks.ts";
 import type { Project } from "../shared/types.ts";
 import type { Part } from "./llm.ts";
-import { contactSheet } from "./png.ts";
+import { contactSheet, markedSheet } from "./png.ts";
 
 export const SYSTEM = `You are a senior pixel artist. You draw sprites for a game by writing drawing commands. A program paints each line the moment you write it, so the person watches the picture grow.
 
@@ -100,6 +101,8 @@ export interface Task {
   examples: Example[];
   pictures: Picture[];
   turnedDown: string[];
+  /** Places the person marked, with what is wrong there. */
+  remarks?: Remark[];
 }
 
 export const buildParts = (task: Task): Part[] => {
@@ -141,13 +144,21 @@ export const buildParts = (task: Task): Part[] => {
     text(`The same as text. These signs are already defined for you.\n${encodeKeys(doc, project.palette)}\n${encodeFrames(doc, known)}`);
   }
 
+  const remarks = task.remarks ?? [];
+  const told = remarks.map((r, i) => describeRemark(r, i + 1, doc, project.palette)).join("\n");
+  if (remarks.length) {
+    text(`# Marked by the person\nThey pointed at places in the drawing. Below it is again with their marks in magenta, numbered; the marks are not part of the drawing.`);
+    parts.push({ type: "image", png: markedSheet(doc, remarks) });
+    text(told);
+  }
+
   if (task.mode === "draw") text(`# Do this\nDraw frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}.${task.context.length ? ` ${editable.length > 1 ? "They start as copies" : "It starts as a copy"} of frame ${task.context[0]}, so change only what moves.` : ""}${known.length ? " Keep the same character or thing, colours and size as in the finished frames; copy from them where you can." : ""}${task.instructions ? `\n${task.instructions}` : ""}`);
-  if (task.mode === "edit") text(`# Do this\n${task.instructions || "Draw a better version: clearer silhouette, richer shading, cleaner clusters. Keep what already works."}\nChange only frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}. Small changes: use @px, @move and "~" and leave the rest alone. When much changes, write the whole frame again.`);
+  if (task.mode === "edit") text(`# Do this\n${[remarks.length ? `Put right what the ${remarks.length > 1 ? `${remarks.length} remarks` : "remark"} above ask${remarks.length > 1 ? "" : "s"} for, at the marked place${remarks.length > 1 ? "s" : ""}, and leave everything else as it is.` : "", task.instructions].filter(Boolean).join("\n") || "Draw a better version: clearer silhouette, richer shading, cleaner clusters. Keep what already works."}\nChange only frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}. Small changes: use @px, @move and "~" and leave the rest alone. When much changes, write the whole frame again.`);
   if (task.mode === "inbetween") text(`# Do this\nFrame${editable.length > 1 ? "s" : ""} ${frameList(editable)} lie${editable.length > 1 ? "" : "s"} between finished drawings. A program put a rough guess there. Make each a clean drawing halfway in the movement: parts whole, limbs at full length, outline closed, no scattered pixels.${task.instructions ? `\n${task.instructions}` : ""}`);
   if (task.mode === "review") {
     const found = runChecks(doc, { kind: task.kind, ramps: project.palette, lock: project.lock, figure: project.figure })
       .filter((f) => !f.frames || f.frames.some((i) => editable.includes(i)));
-    text(reviewText(found, editable, task.instructions));
+    text(reviewText(found, editable, [task.instructions, remarks.length ? "every remark above is dealt with" : ""].filter(Boolean).join("; ")));
   }
   return parts;
 };

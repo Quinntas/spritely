@@ -1,5 +1,6 @@
 import { crc32, deflateSync } from "node:zlib";
 import { colorWords, flatten, type SpriteDoc } from "../shared/doc.ts";
+import { areaOf, type Remark } from "../shared/remarks.ts";
 
 export interface Picture { w: number; h: number; rgba: Uint8Array }
 
@@ -64,7 +65,7 @@ const number = (target: Picture, n: number, ox: number, oy: number, scale: numbe
  * What a model is shown of a drawing: frames enlarged side by side on a neutral
  * ground with their numbers, and a line every eight pixels to count by.
  */
-export const contactSheet = (doc: SpriteDoc, frames: readonly number[], side = 1536): Uint8Array => {
+export const contactSheet = (doc: SpriteDoc, frames: readonly number[], side = 1536, over?: (out: Picture, frame: number, ox: number, oy: number, scale: number) => void): Uint8Array => {
   const gap = 14;
   let best = { columns: 1, scale: 1 };
   for (let columns = 1; columns <= frames.length; columns++) {
@@ -89,6 +90,48 @@ export const contactSheet = (doc: SpriteDoc, frames: readonly number[], side = 1
       if (g < doc.h) flat.fill(0xff888888, (oy + g * scale) * out.w + ox, (oy + g * scale) * out.w + ox + cw);
     }
     paint(out, flatten(doc, frame), doc.w, doc.h, words, ox, oy, scale);
+    over?.(out, frame, ox, oy, scale);
   });
   return encodePng(out);
+};
+
+const MARK = 0xffff00ff;
+/** The frames remarks were made on, with their lines, the outlines of the parts and their numbers. */
+export const markedSheet = (doc: SpriteDoc, remarks: readonly Remark[]): Uint8Array => {
+  const frames = [...new Set(remarks.map((r) => r.at))].sort((a, b) => a - b);
+  return contactSheet(doc, frames, 1536, (out, frame, ox, oy, scale) => {
+    const flat = new Uint32Array(out.rgba.buffer);
+    const thick = Math.max(2, Math.round(scale / 5));
+    const dot = (x: number, y: number, size = thick, color = MARK) => {
+      for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+        const X = Math.round(x - size / 2) + i, Y = Math.round(y - size / 2) + j;
+        if (X >= 0 && Y >= 0 && X < out.w && Y < out.h) flat[Y * out.w + X] = color;
+      }
+    };
+    const line = (x0: number, y0: number, x1: number, y1: number) => {
+      const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+      for (let i = 0; i <= n; i++) dot(x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n);
+    };
+    remarks.forEach((r, i) => {
+      if (r.at !== frame) return;
+      const place = (x: number, y: number) => [ox + x * scale, oy + y * scale] as const;
+      for (const stroke of r.strokes) stroke.forEach((p, n) => { const [a, b] = place(...stroke[Math.max(0, n - 1)]); line(a, b, ...place(...p)); });
+      /* only the edge of a part, so that what is in it stays visible */
+      const inside = new Set(r.spans.flatMap(([y, a, b]) => Array.from({ length: b - a + 1 }, (_, k) => y * doc.w + a + k)));
+      for (const p of inside) {
+        const x = p % doc.w, y = (p - x) / doc.w;
+        if (x === 0 || !inside.has(p - 1)) line(...place(x, y), ...place(x, y + 1));
+        if (x === doc.w - 1 || !inside.has(p + 1)) line(...place(x + 1, y), ...place(x + 1, y + 1));
+        if (!inside.has(p - doc.w)) line(...place(x, y), ...place(x + 1, y));
+        if (!inside.has(p + doc.w)) line(...place(x, y + 1), ...place(x + 1, y + 1));
+      }
+      const area = areaOf(r, doc) ?? { x0: 0, y0: 0, x1: 0, y1: 0 };
+      const [x, y] = place(area.x0, area.y0);
+      const size = 4;
+      const wide = (String(i + 1).length * 4 + 1) * size;
+      const [px, py] = [Math.max(0, x - wide - 2), Math.max(0, y - 4)];
+      for (let Y = py; Y < Math.min(out.h, py + 7 * size); Y++) flat.fill(MARK, Y * out.w + px, Y * out.w + Math.min(out.w, px + wide));
+      number(out, i + 1, px + size, py + size, size);
+    });
+  });
 };

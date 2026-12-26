@@ -10,4 +10,4 @@ const read = (): Route => {
 };
 export const [route, setRoute] = createSignal<Route>(read(), { equals: (a, b) => a.page === b.page && a.id === b.id });
 addEventListener("hashchange", () => setRoute(read()));
-export const go = (hash: string): void => { location.hash = hash; };
+export const go = (hash: string): void => { location.hash = hash; setRoute(read()); };

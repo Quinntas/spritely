@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { effortsFor, type Effort, PROVIDER_LABELS, PROVIDER_NOTES, PROVIDERS, type ProviderId } from "../../shared/models.ts";
 import type { Credential } from "../../shared/types.ts";
 import { del, patch, post } from "../api.ts";
+import { desktop } from "../desktop.ts";
 import { attempt, modelsOf, setState, state, toast } from "../state.ts";
 import { Dialog, Field, Icon } from "./parts.tsx";
 
@@ -64,11 +65,12 @@ const ChatGptDialog = (props: { onClose: () => void }) => {
   const connected = () => !!step() && state.credentials.filter((c) => c.provider === "chatgpt" && !c.needsReconnect).length > before;
   const begin = () => void attempt(async () => {
     /* opened first, so the browser sees it as the answer to a click */
-    const tab = window.open("about:blank", "_blank");
+    const tab = desktop ? undefined : window.open("about:blank", "_blank");
     try {
       const started = await post<{ url: string; listening: boolean }>("/chatgpt/start");
       setStep(started);
       if (tab) tab.location.href = started.url;
+      else if (desktop) window.open(started.url);
     } catch (error) { tab?.close(); throw error; }
   });
   return (

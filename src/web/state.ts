@@ -1,5 +1,5 @@
 /** What the whole app knows, kept current by the server's event stream. */
-import { createMemo, createRoot, createSignal, createStore, untrack } from "solid-js";
+import { createMemo, createRoot, createSignal, createStore } from "solid-js";
 import { type DocWire, fromWire, type SpriteDoc } from "../shared/doc.ts";
 import type { ModelInfo } from "../shared/models.ts";
 import { modelLabel, PROVIDER_MODELS } from "../shared/models.ts";
@@ -28,8 +28,8 @@ export const [state, setState] = createStore<State>({
 });
 
 export const { project, sprites, jobs, folders, activeJobs } = createRoot(() => {
-  const sprites = createMemo(() =>
-    Object.values(state.sprites).sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name, undefined, { numeric: true })));
+  const { compare } = new Intl.Collator(undefined, { numeric: true });
+  const sprites = createMemo(() => Object.values(state.sprites).map((s) => ({ s, folder: s.folder, name: s.name })).sort((a, b) => compare(a.folder, b.folder) || compare(a.name, b.name)).map((x) => x.s));
   const jobs = createMemo(() => Object.values(state.jobs).sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1)));
   return {
     sprites, jobs,
@@ -217,13 +217,13 @@ export const defaultChoice = (): ModelChoice | undefined => {
   const c = state.credentials.find((x) => x.isDefault) ?? state.credentials[0];
   return c ? { credentialId: c.id, model: c.model, ...(c.effort ? { effort: c.effort } : {}) } : undefined;
 };
-/** The models used last time, if they are still connected. A starting value, not something to follow. */
-export const lastChoices = (): ModelChoice[] => untrack(() => {
-  try {
-    const saved = (JSON.parse(localStorage.getItem("choices") ?? "[]") as ModelChoice[]).filter((c) => state.credentials.some((x) => x.id === c.credentialId));
-    if (saved.length) return saved;
-  } catch { /* fall back to the default */ }
+const readChoices = (): ModelChoice[] => { try { return JSON.parse(localStorage.getItem("choices") ?? "[]"); } catch { return []; } };
+const [picked, setPicked] = createSignal<ModelChoice[]>(readChoices());
+/** The models every request goes to: those used last, as long as they are connected. */
+export const choices = createRoot(() => createMemo((): ModelChoice[] => {
+  const there = picked().filter((c) => state.credentials.some((x) => x.id === c.credentialId));
+  if (there.length) return there;
   const first = defaultChoice();
   return first ? [first] : [];
-});
-export const keepChoices = (choices: readonly ModelChoice[]) => localStorage.setItem("choices", JSON.stringify(choices));
+}));
+export const setChoices = (list: ModelChoice[]): void => { setPicked(list); localStorage.setItem("choices", JSON.stringify(list)); };

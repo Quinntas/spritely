@@ -3,30 +3,29 @@
  * stroke, on a cel copied for it; undo keeps the old documents, which share
  * everything that did not change.
  */
-import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import {
   blankFrame, type Clip, clipAt, cloneFrame, compactColors, cloneDoc, type DocWire, flatten, type Frame, fromWire, isBlank, MAX_COLORS, MAX_FRAMES, shiftClips, type SpriteDoc, toWire, uid,
 } from "../../shared/doc.ts";
 import { runChecks, type Finding } from "../../shared/checks.ts";
 import { paletteColors } from "../../shared/palette.ts";
 import { tweenFrames } from "../../shared/tween.ts";
-import type { SpriteFull, SpriteMeta } from "../../shared/types.ts";
+import type { Job, SpriteFull, SpriteMeta } from "../../shared/types.ts";
 import { ApiError, get, post, put } from "../api.ts";
 import { keepDoc, project, setState, state, toast } from "../state.ts";
+import { cropped, holds, type Selection, spread } from "./selection.ts";
+import { openDock, set, ui } from "./tools.ts";
 
-export type Tool = "pencil" | "eraser" | "fill" | "pick" | "line" | "rect" | "select" | "anchor" | "hand";
-export interface Rect { x: number; y: number; w: number; h: number }
-export type Tab = "ask" | "takes" | "checks" | "paint";
-
-interface Clipboard { w: number; h: number; x: number; y: number; px: (string | undefined)[] }
+interface Clipboard { x: number; y: number; w: number; h: number; mask?: Uint8Array; px: (string | undefined)[] }
 let clipboard: Clipboard | undefined;
 
 export const withFrame = (doc: SpriteDoc, index: number, change: (frame: Frame) => Frame): SpriteDoc =>
   ({ ...doc, frames: doc.frames.map((f, i) => (i === index ? change(f) : f)) });
 export const withCel = (doc: SpriteDoc, frame: number, layer: number, cel: Uint8Array): SpriteDoc =>
   withFrame(doc, frame, (f) => ({ ...f, cels: f.cels.map((c, i) => (i === layer ? cel : c)) }));
-/** The document with a colour in it, and its number. */
+/** The document with a colour in it, and its number; clear is 0. */
 export const withColor = (doc: SpriteDoc, hex: string): [SpriteDoc, number] => {
+  if (!hex) return [doc, 0];
   const at = doc.colors.indexOf(hex);
   if (at >= 0) return [doc, at + 1];
   if (doc.colors.length >= MAX_COLORS) {
@@ -38,29 +37,46 @@ export const withColor = (doc: SpriteDoc, hex: string): [SpriteDoc, number] => {
   }
   return [{ ...doc, colors: [...doc.colors, hex] }, doc.colors.length + 1];
 };
+export const movedCel = (cel: Uint8Array, w: number, h: number, dx: number, dy: number): Uint8Array => {
+  const out = new Uint8Array(cel.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const X = x - dx, Y = y - dy;
+    if (X >= 0 && Y >= 0 && X < w && Y < h) out[y * w + x] = cel[Y * w + X];
+  }
+  return out;
+};
+
+interface Piece { px: Uint8Array; mask: Uint8Array; w: number; h: number }
+/** Every pixel of a piece from another place in it. */
+const turned = (p: Piece, w: number, h: number, from: (x: number, y: number) => number): Piece => {
+  const px = new Uint8Array(w * h), mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = from(x, y); px[y * w + x] = p.px[i]; mask[y * w + x] = p.mask[i]; }
+  return { px, mask, w, h };
+};
+export const TURNS = {
+  across: (p: Piece) => turned(p, p.w, p.h, (x, y) => y * p.w + p.w - 1 - x),
+  down: (p: Piece) => turned(p, p.w, p.h, (x, y) => (p.h - 1 - y) * p.w + x),
+  half: (p: Piece) => turned(p, p.w, p.h, (x, y) => p.w * p.h - 1 - (y * p.w + x)),
+  right: (p: Piece) => turned(p, p.h, p.w, (x, y) => (p.h - 1 - x) * p.w + y),
+  left: (p: Piece) => turned(p, p.h, p.w, (x, y) => x * p.w + p.w - 1 - y),
+};
 
 export const createEditor = (id: string) => {
   const [doc, setDocRaw] = createSignal<SpriteDoc | undefined>(undefined);
+  /** A take laid over the drawing to look at it; nothing can be drawn meanwhile. */
+  const [peek, setPeekRaw] = createSignal<{ id: string; label: string; doc: SpriteDoc } | undefined>(undefined);
   const [failed, setFailed] = createSignal("");
   const [tick, setTick] = createSignal(0);
   const [frame, setFrameRaw] = createSignal(0);
   /** Other end of a range of frames, chosen with shift. */
   const [until, setUntil] = createSignal(0);
   const [layer, setLayer] = createSignal(0);
-  const [tool, setToolRaw] = createSignal<Tool>("pencil");
-  const [color, setColor] = createSignal("#000000");
-  const [brush, setBrush] = createSignal(1);
-  const [mirror, setMirror] = createSignal(false);
-  const [onion, setOnion] = createSignal(false);
-  const [grid, setGrid] = createSignal(true);
-  const [guides, setGuides] = createSignal(false);
-  const [selection, setSelection] = createSignal<Rect | undefined>(undefined);
-  const [anchorName, setAnchorName] = createSignal("hand");
-  const [tab, setTab] = createSignal<Tab>("ask");
-  const [sheet, setSheet] = createSignal(false);
+  const [playing, setPlaying] = createSignal(false);
+  const [selection, setSelection] = createSignal<Selection | undefined>(undefined);
   const [marks, setMarks] = createSignal<[number, number][]>([]);
   const [steps, setSteps] = createSignal<[number, number]>([0, 0]);
   const [saving, setSaving] = createSignal<"saved" | "waiting" | "failed">("saved");
+  const [findings, setFindings] = createSignal<Finding[]>([]);
   const undoList: SpriteDoc[] = [];
   const redoList: SpriteDoc[] = [];
   let rev = 0;
@@ -68,19 +84,33 @@ export const createEditor = (id: string) => {
   let dirty = false;
   let busy: Promise<void> | undefined;
   /** What a moved selection lies on top of. */
-  let lifted: { base: Uint8Array; px: Uint8Array; rect: Rect; frame: number; layer: number } | undefined;
+  let lifted: { base: Uint8Array; piece: Piece; x: number; y: number; from: Selection; frame: number; layer: number } | undefined;
 
   const meta = (): SpriteMeta | undefined => state.sprites[id];
   /* what handlers read must be what the last handler wrote */
   const now = (): SpriteDoc => doc()!;
+  const shown = () => peek()?.doc ?? doc();
 
+  const within = () => {
+    const d = shown()!;
+    if (frame() >= d.frames.length) setFrameRaw(d.frames.length - 1);
+    if (until() >= d.frames.length) setUntil(d.frames.length - 1);
+  };
   const adopt = (next: SpriteDoc) => {
     lifted = undefined;
     setDocRaw(() => next);
-    if (frame() >= next.frames.length) { setFrameRaw(next.frames.length - 1); setUntil(next.frames.length - 1); }
+    flush();
+    within();
     if (layer() >= next.layers.length) setLayer(next.layers.length - 1);
     setTick((t) => t + 1);
     flush();
+  };
+  const setPeek = (take: { id: string; label: string; doc: SpriteDoc } | undefined) => {
+    lifted = undefined;
+    setPeekRaw(() => take);
+    setSelection(undefined);
+    flush();
+    if (doc()) { within(); setTick((t) => t + 1); flush(); }
   };
 
   const load = async () => {
@@ -93,12 +123,10 @@ export const createEditor = (id: string) => {
       const first = !doc();
       adopt(next);
       if (first) {
-        const dark = next.colors[0] ?? paletteColors(project()?.palette ?? [])[0] ?? "#000000";
-        setColor(dark);
+        if (!ui.color) set({ color: next.colors[0] ?? paletteColors(project()?.palette ?? [])[0] ?? "#000000" });
         setLayer(next.layers.length - 1);
         const { doc: _, ...info } = full;
         if (!state.sprites[id]) setState((s) => { s.sprites[id] = info; });
-        if (full.openTakes) setTab("takes");
       }
     } catch (error) {
       setFailed(error instanceof Error ? error.message : String(error));
@@ -117,7 +145,7 @@ export const createEditor = (id: string) => {
         const saved = await put<SpriteMeta>(`/sprites/${id}/doc`, body).catch(async (error) => {
           if (!(error instanceof ApiError) || error.status !== 409) throw error;
           /* somebody else saved meanwhile: theirs goes to the versions, nothing is lost */
-          toast("This sprite was changed elsewhere too. That version is under Versions.");
+          toast("This sprite was changed elsewhere too. That version is under File, Versions.");
           return put<SpriteMeta>(`/sprites/${id}/doc`, { doc: body.doc, remember: "Changed elsewhere" });
         });
         rev = saved.rev;
@@ -144,6 +172,7 @@ export const createEditor = (id: string) => {
   /** Puts a new document in place, one step in the undo list. */
   const commit = (next: SpriteDoc, before = now()): void => {
     if (next === before) return;
+    if (peek()) { toast("You are looking at a take. Keep it first, or go back to your drawing."); return; }
     undoList.push(before);
     if (undoList.length > 200) undoList.shift();
     redoList.length = 0;
@@ -157,6 +186,7 @@ export const createEditor = (id: string) => {
   const travel = (from: SpriteDoc[], to: SpriteDoc[]) => {
     const next = from.pop();
     if (!next) return;
+    if (peek()) setPeek(undefined);
     to.push(now());
     setSteps([undoList.length, redoList.length]);
     adopt(next);
@@ -171,94 +201,111 @@ export const createEditor = (id: string) => {
     rev = full.rev;
     const next = fromWire(full.doc);
     keepDoc(id, rev, next);
+    setPeekRaw(undefined);
     adopt(next);
   };
 
   /* somebody else (a finished job, another tab) changed it */
   createEffect(() => [meta()?.rev, saving()] as const, ([remote, s]) => { if (remote && rev && remote > rev && s === "saved" && !dirty && !busy) void load(); });
+  /* looking for problems waits for a pause in the drawing */
+  createEffect(
+    () => { const d = shown(), p = project(); return [d, p && [p.palette, p.lock, p.figure], meta()?.kind] as const; },
+    ([d]) => {
+      const wait = setTimeout(() => untrack(() => {
+        const p = project();
+        setFindings(d && p ? runChecks(d, { kind: meta()?.kind ?? "item", ramps: p.palette, lock: p.lock, figure: p.figure }) : []);
+      }), 180);
+      return () => clearTimeout(wait);
+    },
+  );
   void load();
   const leave = () => { if (dirty) void fetch(`/api/sprites/${id}/doc`, { method: "PUT", keepalive: true, body: JSON.stringify({ doc: toWire(now()), rev }), headers: { "content-type": "application/json" } }); };
   addEventListener("pagehide", leave);
   onCleanup(() => { removeEventListener("pagehide", leave); void save(); });
 
   const setFrame = (index: number, extend = false) => {
-    const n = Math.min(Math.max(0, index), now().frames.length - 1);
+    const n = Math.min(Math.max(0, index), shown()!.frames.length - 1);
     lifted = undefined;
     setFrameRaw(n);
     if (!extend) setUntil(n);
     setMarks([]);
     flush();
   };
-  const setTool = (t: Tool) => { setToolRaw(t); if (t !== "select") { setSelection(undefined); lifted = undefined; } flush(); };
+  const setRange = (from: number, to: number) => { setFrame(from); setUntil(to); flush(); };
   const range = createMemo((): [number, number] => [Math.min(frame(), until()), Math.max(frame(), until())]);
-  const clip = createMemo((): Clip | undefined => { const d = doc(); return d ? clipAt(d, frame()) : undefined; });
-  const findings = createMemo((): Finding[] => {
-    const d = doc();
-    const p = project();
-    return d && p ? runChecks(d, { kind: meta()?.kind ?? "item", ramps: p.palette, lock: p.lock, figure: p.figure }) : [];
-  });
+  const clip = createMemo((): Clip | undefined => { const d = shown(); return d ? clipAt(d, frame()) : undefined; });
+  /** What playing goes through: the clip here, or everything. */
+  const course = (): Clip => clip() ?? { name: "", from: 0, to: shown()!.frames.length - 1, loop: "loop" };
 
   /* ---- selection ---- */
 
-  const inside = (r: Rect): Rect | undefined => {
-    const x = Math.max(0, r.x), y = Math.max(0, r.y);
-    const w = Math.min(now().w, r.x + r.w) - x, h = Math.min(now().h, r.y + r.h) - y;
-    return w > 0 && h > 0 ? { x, y, w, h } : undefined;
-  };
+  const whole = (): Selection => ({ x: 0, y: 0, w: now().w, h: now().h });
   const lift = () => {
-    const r = selection();
-    if (!r) return undefined;
+    const s = selection();
+    if (!s) return undefined;
     const d = now();
-    if (lifted && lifted.frame === frame() && lifted.layer === layer() && lifted.rect.x === r.x && lifted.rect.y === r.y && lifted.rect.w === r.w && lifted.rect.h === r.h) return lifted;
-    const cel = d.frames[frame()].cels[layer()];
-    const base = cel.slice();
-    const px = new Uint8Array(r.w * r.h);
-    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
-      const X = r.x + x, Y = r.y + y;
-      if (X < 0 || Y < 0 || X >= d.w || Y >= d.h) continue;
-      px[y * r.w + x] = base[Y * d.w + X];
+    if (lifted && lifted.frame === frame() && lifted.layer === layer() && lifted.from === s) return lifted;
+    const base = d.frames[frame()].cels[layer()].slice();
+    const piece: Piece = { px: new Uint8Array(s.w * s.h), mask: s.mask ?? new Uint8Array(s.w * s.h).fill(1), w: s.w, h: s.h };
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const X = s.x + x, Y = s.y + y;
+      if (X < 0 || Y < 0 || X >= d.w || Y >= d.h || !piece.mask[y * s.w + x]) continue;
+      piece.px[y * s.w + x] = base[Y * d.w + X];
       base[Y * d.w + X] = 0;
     }
-    lifted = { base, px, rect: { ...r }, frame: frame(), layer: layer() };
+    lifted = { base, piece, x: s.x, y: s.y, from: s, frame: frame(), layer: layer() };
     return lifted;
   };
-  const dropped = (from: NonNullable<typeof lifted>, x: number, y: number): SpriteDoc => {
+  type Lifted = NonNullable<typeof lifted>;
+  const dropped = (from: Lifted, x: number, y: number): SpriteDoc => {
     const d = now();
     const cel = from.base.slice();
-    from.px.forEach((v, i) => {
-      const X = x + (i % from.rect.w), Y = y + Math.floor(i / from.rect.w);
+    from.piece.px.forEach((v, i) => {
+      const X = x + (i % from.piece.w), Y = y + Math.floor(i / from.piece.w);
       if (v && X >= 0 && Y >= 0 && X < d.w && Y < d.h) cel[Y * d.w + X] = v;
     });
     return withCel(d, from.frame, from.layer, cel);
   };
+  const outlineOf = (from: Lifted, x = from.x, y = from.y): Selection => ({ x, y, w: from.piece.w, h: from.piece.h, ...(from.piece.mask.includes(0) ? { mask: from.piece.mask } : {}) });
+  const settle = (from: Lifted) => {
+    commit(dropped(from, from.x, from.y));
+    from.from = outlineOf(from);
+    setSelection(from.from);
+    flush();
+  };
   const moveSelection = (dx: number, dy: number) => {
     const from = lift();
     if (!from) return;
-    const next = dropped(from, from.rect.x + dx, from.rect.y + dy);
-    from.rect = { ...from.rect, x: from.rect.x + dx, y: from.rect.y + dy };
-    commit(next);
-    setSelection({ ...from.rect });
-    flush();
+    from.x += dx; from.y += dy;
+    settle(from);
   };
-  const alter = (change: (px: Uint8Array, w: number, h: number) => Uint8Array) => {
+  /** Flips or turns what is chosen, or the whole picture on this layer. */
+  const turn = (how: keyof typeof TURNS) => {
+    const loose = !selection();
+    if (loose) { setSelection(cropped(new Uint8Array(now().w * now().h).fill(1), now().w, now().h)); flush(); }
     const from = lift();
     if (!from) return;
-    from.px = change(from.px, from.rect.w, from.rect.h);
-    commit(dropped(from, from.rect.x, from.rect.y));
+    const next = TURNS[how](from.piece);
+    from.x += Math.floor((from.piece.w - next.w) / 2);
+    from.y += Math.floor((from.piece.h - next.h) / 2);
+    from.piece = next;
+    settle(from);
+    if (loose) { lifted = undefined; setSelection(undefined); flush(); }
   };
   const copy = () => {
     const d = now();
-    const r = (selection() && inside(selection()!)) ?? { x: 0, y: 0, w: d.w, h: d.h };
+    const s = cropped(spread(selection() ?? whole(), d.w, d.h), d.w, d.h);
+    if (!s) return;
     const px = d.frames[frame()].cels[layer()];
-    clipboard = { ...r, px: Array.from({ length: r.w * r.h }, (_, i) => d.colors[px[(r.y + Math.floor(i / r.w)) * d.w + r.x + (i % r.w)] - 1]) };
+    clipboard = { ...s, px: Array.from({ length: s.w * s.h }, (_, i) => { const x = s.x + (i % s.w), y = s.y + Math.floor(i / s.w); return holds(s, x, y) ? d.colors[px[y * d.w + x] - 1] : undefined; }) };
   };
-  const clearSelection = () => {
-    const d = now();
-    const r = (selection() && inside(selection()!)) ?? { x: 0, y: 0, w: d.w, h: d.h };
-    const cel = d.frames[frame()].cels[layer()].slice();
-    for (let y = r.y; y < r.y + r.h; y++) cel.fill(0, y * d.w + r.x, y * d.w + r.x + r.w);
+  /** Fills what is chosen, or everything, in the chosen frames. */
+  const fill = (hex: string) => {
+    const [d, value] = withColor(now(), hex);
+    const area = spread(selection() ?? whole(), d.w, d.h);
+    const [a, b] = range();
     lifted = undefined;
-    commit(withCel(d, frame(), layer(), cel));
+    commit({ ...d, frames: d.frames.map((f, i) => (i < a || i > b ? f : { ...f, cels: f.cels.map((c, l) => (l === layer() ? c.map((v, p) => (area[p] ? value : v)) : c)) })) });
   };
   const paste = () => {
     if (!clipboard) return;
@@ -266,15 +313,18 @@ export const createEditor = (id: string) => {
     const c = clipboard;
     const px = new Uint8Array(c.px.length);
     c.px.forEach((hex, i) => { if (hex) { const [n, v] = withColor(d, hex); d = n; px[i] = v; } });
-    const x = Math.min(c.x, Math.max(0, d.w - c.w)), y = Math.min(c.y, Math.max(0, d.h - c.h));
     const before = now();
-    const base = d.frames[frame()].cels[layer()].slice();
-    lifted = { base, px, rect: { x, y, w: c.w, h: c.h }, frame: frame(), layer: layer() };
-    const cel = base.slice();
-    px.forEach((v, i) => { const X = x + (i % c.w), Y = y + Math.floor(i / c.w); if (v && X < d.w && Y < d.h) cel[Y * d.w + X] = v; });
+    const from: Lifted = {
+      base: d.frames[frame()].cels[layer()].slice(), piece: { px, mask: c.mask ?? new Uint8Array(px.length).fill(1), w: c.w, h: c.h },
+      x: Math.min(c.x, Math.max(0, d.w - c.w)), y: Math.min(c.y, Math.max(0, d.h - c.h)), from: c, frame: frame(), layer: layer(),
+    };
+    const cel = from.base.slice();
+    px.forEach((v, i) => { const X = from.x + (i % c.w), Y = from.y + Math.floor(i / c.w); if (v && X < d.w && Y < d.h) cel[Y * d.w + X] = v; });
     commit(withCel(d, frame(), layer(), cel), before);
-    setToolRaw("select");
-    setSelection({ x, y, w: c.w, h: c.h });
+    from.from = outlineOf(from);
+    lifted = from;
+    set({ tool: "select" });
+    setSelection(from.from);
     flush();
   };
 
@@ -290,13 +340,22 @@ export const createEditor = (id: string) => {
   const grown = (after: number, count: number) => shiftClips(now().clips, after + 1, count).map((c) => (c.to === after ? { ...c, to: c.to + count } : c));
 
   const editor = {
-    id, doc, failed, meta, tick, bump: () => setTick((t) => t + 1), frame, setFrame, range, layer, setLayer: (n: number) => { lifted = undefined; setLayer(n); }, tool, setTool, color, setColor, brush, setBrush,
-    mirror, setMirror, onion, setOnion, grid, setGrid, guides, setGuides, selection, setSelection, anchorName, setAnchorName, tab, sheet, setSheet, marks, setMarks,
-    openTab: (t: Tab) => { setTab(t); setSheet(true); },
+    /** A stroke is under way, so nothing may be laid over the drawing. */
+    drawing: false,
+    id, doc, shown, peek, setPeek, failed, meta, tick, frame, setFrame, setRange, range, layer, setLayer: (n: number) => { lifted = undefined; setLayer(n); flush(); },
+    playing, setPlaying, course, selection, setSelection: (s: Selection | undefined) => { setSelection(s); flush(); }, marks, setMarks,
     steps, saving, save, commit, replaced, load, clip, findings,
     undo: () => travel(undoList, redoList), redo: () => travel(redoList, undoList),
-    lift, dropped, moveSelection, alter, copy, paste, clearSelection, forgetLift: () => { lifted = undefined; },
+    lift, dropped, outlineOf, moveSelection, turn, copy, paste, fill, forgetLift: () => { lifted = undefined; },
     blank: createMemo(() => { const d = doc(); return !!d && isBlank(d); }),
+    /** The frame this one leads into: the first of a loop after its last. */
+    following: (): number | undefined => {
+      const d = shown();
+      if (!d || d.frames.length < 2) return undefined;
+      const c = clip(), n = frame();
+      if (c && n === c.to) return c.loop === "loop" && c.to > c.from ? c.from : undefined;
+      return n + 1 < d.frames.length ? n + 1 : undefined;
+    },
 
     addFrame: () => insert(frame() + 1, [blankFrame(now(), now().frames[frame()].ms)], grown(frame(), 1)),
     duplicate: () => { const [a, b] = range(); insert(b + 1, now().frames.slice(a, b + 1).map((f) => cloneFrame(f)), grown(b, b - a + 1)); },
@@ -332,17 +391,9 @@ export const createEditor = (id: string) => {
     nudge: (dx: number, dy: number) => {
       const d = now();
       const [a, b] = range();
-      const move = (cel: Uint8Array) => {
-        const out = new Uint8Array(cel.length);
-        for (let y = 0; y < d.h; y++) for (let x = 0; x < d.w; x++) {
-          const X = x - dx, Y = y - dy;
-          if (X >= 0 && Y >= 0 && X < d.w && Y < d.h) out[y * d.w + x] = cel[Y * d.w + X];
-        }
-        return out;
-      };
-      commit({ ...d, frames: d.frames.map((f, i) => (i < a || i > b ? f : { ...f, cels: f.cels.map(move), anchors: Object.fromEntries(Object.entries(f.anchors).map(([k, v]) => [k, { ...v, x: v.x + dx, y: v.y + dy }])) })) });
+      commit({ ...d, frames: d.frames.map((f, i) => (i < a || i > b ? f : { ...f, cels: f.cels.map((c) => movedCel(c, d.w, d.h, dx, dy)), anchors: Object.fromEntries(Object.entries(f.anchors).map(([k, v]) => [k, { ...v, x: v.x + dx, y: v.y + dy }])) })) });
     },
-    makeClip: () => {
+    makeClip: (): Clip => {
       const d = now();
       const [a, b] = range();
       const names = new Set(d.clips.map((c) => c.name));
@@ -350,12 +401,13 @@ export const createEditor = (id: string) => {
       for (let i = 2; names.has(name); i++) name = `clip ${i}`;
       /* a frame is in one clip: those in the way give way */
       const others = d.clips.flatMap((c) => (c.to < a || c.from > b ? [c] : c.from < a ? [{ ...c, to: a - 1 }] : c.to > b ? [{ ...c, from: b + 1 }] : []));
-      commit({ ...d, clips: [...others, { name, from: a, to: b, loop: "loop" as const }].sort((x, y) => x.from - y.from) });
+      const made: Clip = { name, from: a, to: b, loop: "loop" };
+      commit({ ...d, clips: [...others, made].sort((x, y) => x.from - y.from) });
+      return made;
     },
     setClip: (old: Clip, next: Clip | undefined) => { const d = now(); commit({ ...d, clips: d.clips.flatMap((c) => (c === old ? (next ? [next] : []) : [c])) }); },
     setAnchor: (name: string, at: { x: number; y: number; angle?: number } | undefined) => {
-      const d = now();
-      commit(withFrame(d, frame(), (f) => {
+      commit(withFrame(now(), frame(), (f) => {
         const anchors = { ...f.anchors };
         if (at) anchors[name] = at;
         else delete anchors[name];
@@ -394,17 +446,31 @@ export const createEditor = (id: string) => {
       setLayer(at - 1);
     },
 
+    /* ---- colours ---- */
     /** One colour for another in every frame. */
     recolor: (from: string, to: string) => {
       const d = now();
       const a = d.colors.indexOf(from);
       if (a < 0 || from === to) return;
-      const b = d.colors.indexOf(to);
-      if (b < 0) return commit({ ...d, colors: d.colors.map((c) => (c === from ? to : c)) });
-      commit({ ...d, frames: d.frames.map((f) => ({ ...f, cels: f.cels.map((c) => (c.includes(a + 1) ? c.map((v) => (v === a + 1 ? b + 1 : v)) : c)) })) });
+      const [e, b] = withColor(d, to);
+      if (e !== d && b) return commit({ ...d, colors: d.colors.map((c) => (c === from ? to : c)) });
+      commit({ ...d, frames: d.frames.map((f) => ({ ...f, cels: f.cels.map((c) => (c.includes(a + 1) ? c.map((v) => (v === a + 1 ? b : v)) : c)) })) });
     },
-    colorAt: (x: number, y: number): string | undefined => { const d = now(); return x < 0 || y < 0 || x >= d.w || y >= d.h ? undefined : d.colors[flatten(d, frame())[y * d.w + x] - 1]; },
-    async ask(body: object) { await save(); return post("/jobs", { ids: [id], ...body }); },
+    /** A line of the chosen colour around what is on this layer. */
+    outline: (hex: string) => {
+      const [d, value] = withColor(now(), hex);
+      if (!value) return;
+      const [a, b] = range();
+      const around = (c: Uint8Array) => c.map((v, i) => {
+        if (v) return v;
+        const x = i % d.w;
+        return (x > 0 && c[i - 1]) || (x < d.w - 1 && c[i + 1]) || c[i - d.w] || c[i + d.w] ? value : 0;
+      });
+      commit({ ...d, frames: d.frames.map((f, i) => (i < a || i > b ? f : { ...f, cels: f.cels.map((c, l) => (l === layer() ? around(c) : c)) })) });
+    },
+    colorAt: (x: number, y: number): string | undefined => { const d = shown()!; return x < 0 || y < 0 || x >= d.w || y >= d.h ? undefined : d.colors[flatten(d, Math.min(frame(), d.frames.length - 1))[y * d.w + x] - 1]; },
+    async ask(body: object): Promise<Job[]> { await save(); return post<Job[]>("/jobs", { ids: [id], ...body }); },
+    openTab: openDock,
   };
   return editor;
 };

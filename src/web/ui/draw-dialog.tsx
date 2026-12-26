@@ -1,10 +1,10 @@
 /** Asking for many drawings at once: one line per thing, times models, times variants. */
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { SpriteKind } from "../../shared/checks.ts";
+import { MAX_SIDE } from "../../shared/doc.ts";
 import { PLANS, planFrames } from "../../shared/templates.ts";
-import type { ModelChoice } from "../../shared/types.ts";
 import { post } from "../api.ts";
-import { attempt, folders, keepChoices, lastChoices, project, state, toast } from "../state.ts";
+import { attempt, choices, folders, project, setChoices, state, toast } from "../state.ts";
 import { Dialog, Field, ModelPicker, NumberInput, plural } from "./parts.tsx";
 import { ReferencePicker } from "./references.tsx";
 
@@ -40,7 +40,6 @@ export const DrawDialog = (props: { onClose: () => void }) => {
   const [size, setSize] = createSignal<[number, number]>(untrack(() => usualSize("item")));
   const [plan, setPlan] = createSignal("single");
   const [folder, setFolder] = createSignal("");
-  const [choices, setChoices] = createSignal<ModelChoice[]>(lastChoices());
   const [variants, setVariants] = createSignal(1);
   const [passes, setPasses] = createSignal(1);
   const [wish, setWish] = createSignal("");
@@ -66,7 +65,7 @@ export const DrawDialog = (props: { onClose: () => void }) => {
         items: things().map((t) => ({ ...t, folder: folder(), kind: kind(), w, h })),
         ...(draw ? { draw: { choices: choices(), variants: variants(), params: { instructions: wish(), clips: chosenPlan().clips, passes: passes(), referenceIds: references() } } } : {}),
       });
-      if (draw) { keepChoices(choices()); toast(`${plural(drawings(), "drawing")} started`); }
+      if (draw) { toast(`${plural(drawings(), "drawing")} started`); }
       props.onClose();
     }).then(() => setBusy(false));
   };
@@ -100,9 +99,9 @@ export const DrawDialog = (props: { onClose: () => void }) => {
             </Field>
             <Field label="Canvas">
               <span class="row">
-                <NumberInput label="Width" min={4} max={256} value={size()[0]} onChange={(w) => setSize([w, size()[1]])} />
+                <NumberInput label="Width" min={4} max={MAX_SIDE} value={size()[0]} onChange={(w) => setSize([w, size()[1]])} />
                 <span aria-hidden="true">×</span>
-                <NumberInput label="Height" min={4} max={256} value={size()[1]} onChange={(h) => setSize([size()[0], h])} />
+                <NumberInput label="Height" min={4} max={MAX_SIDE} value={size()[1]} onChange={(h) => setSize([size()[0], h])} />
               </span>
             </Field>
           </div>

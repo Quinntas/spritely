@@ -1,0 +1,33 @@
+appId: io.github.quinntas.spritely
+productName: Spritely
+directories: { output: release, buildResources: build/none }
+icon: icon.png
+files: [build/app/**, package.json]
+extraResources:
+  - { from: "build/server/${os}-${arch}", to: server }
+  - { from: ../dist, to: dist }
+electronLanguages: [en-US, en]
+npmRebuild: false
+publish: null
+
+win:
+  target: nsis
+  artifactName: "Spritely-Windows-${arch}.${ext}"
+# installs for the person who runs it, without asking for an administrator
+nsis: { oneClick: true, perMachine: false }
+
+mac:
+  target: dmg
+  category: public.app-category.graphics-design
+  artifactName: "Spritely-macOS-${arch}.${ext}"
+  # no Apple certificate: signed for itself, so that it starts once it was allowed
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+
+linux:
+  target: [deb, AppImage]
+  category: Graphics
+  executableName: spritely
+  maintainer: Quinntas <13594102+Quinntas@users.noreply.github.com>
+  artifactName: "Spritely-Linux-${arch}.${ext}"

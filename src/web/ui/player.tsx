@@ -3,8 +3,9 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { type Clip, contentBox, flatten, playOrder, type SpriteDoc } from "../../shared/doc.ts";
 import { docOf, needDoc, sprites, state } from "../state.ts";
 import { frameAt, onClock, pictureOf, still, wholeScale } from "../view.tsx";
-import { BACKDROPS, type Backdrop } from "./canvas.tsx";
+import { BACKDROPS } from "./canvas.tsx";
 import { IconButton } from "./parts.tsx";
+import { type Backdrop, set, toggle, ui } from "./tools.ts";
 
 /** Turns a held thing in whole pixels around its grip. */
 export const turned = (item: SpriteDoc, degrees: number, grip: { x: number; y: number }): { image: ImageData; reach: number } => {
@@ -29,7 +30,7 @@ const gripOf = (item: SpriteDoc): { x: number; y: number; angle: number } => {
   return { x: box.x0 + 2, y: box.y1 - 3, angle: -45 };
 };
 
-export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick: number; backdrop: Backdrop; onBackdrop: (b: Backdrop) => void }) => {
+export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick: number }) => {
   let canvas!: HTMLCanvasElement;
   const [playing, setPlaying] = createSignal(!still.matches);
   const [size, setSize] = createSignal(2);
@@ -37,7 +38,10 @@ export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick
   const things = createMemo(() => sprites().filter((s) => s.kind === "item"));
   const holds = createMemo(() => props.doc.frames.some((f) => f.anchors.hand));
   createEffect(() => [held(), state.sprites[held()]?.rev] as const, ([id, rev]) => { if (id && rev) needDoc(id, rev); });
-  const scale = () => { const most = 150 / Math.max(props.doc.w, props.doc.h); return Math.min(wholeScale(size()), Math.max(wholeScale(1), wholeScale(most))); };
+  /* whole steps, and smaller than life only when real size has no room */
+  const phone = matchMedia("(max-width: 800px)").matches;
+  const most = () => Math.min((phone ? 122 : 300) / props.doc.w, (phone ? 110 : 200) / props.doc.h);
+  const scale = () => (most() < wholeScale(1) ? most() : Math.min(wholeScale(size()), wholeScale(most())));
   const [ready, setReady] = createSignal(false);
   onSettled(() => { setReady(true); });
 
@@ -75,17 +79,32 @@ export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick
     },
   );
 
+  /* the window goes where one drags it, inside the drawing's place */
+  const [place, setPlace] = createSignal<[number, number]>([0, 0]);
+  const drag = (ev: PointerEvent) => {
+    if ((ev.target as HTMLElement).closest("button")) return;
+    const bar = ev.currentTarget as HTMLElement, win = bar.parentElement!, room = win.parentElement!.getBoundingClientRect(), box = win.getBoundingClientRect();
+    const [x, y] = place();
+    bar.setPointerCapture(ev.pointerId);
+    const move = (m: PointerEvent) => setPlace([
+      x + Math.min(room.right - box.right, Math.max(room.left - box.left, m.clientX - ev.clientX)),
+      y + Math.min(room.bottom - box.bottom, Math.max(room.top - box.top, m.clientY - ev.clientY)),
+    ]);
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("lostpointercapture", () => bar.removeEventListener("pointermove", move), { once: true });
+  };
   const moving = () => (props.clip ? props.clip.to > props.clip.from : props.doc.frames.length > 1);
   return (
-    <div class="player">
-      <div class="player-stage" style={{ background: BACKDROPS[props.backdrop][0] }}>
-        <canvas ref={(el) => { canvas = el; }} class="pixels" style={{ width: `${props.doc.w * scale()}px`, height: `${props.doc.h * scale()}px` }} role="img" aria-label="Preview" />
+    <div class="player" style={{ translate: `${place()[0]}px ${place()[1]}px`, width: `${Math.max(phone ? 124 : 164, Math.ceil(props.doc.w * scale()) + 2)}px` }}>
+      <div class="window-bar" onPointerDown={drag}><span class="grow">Preview</span><IconButton icon="close" label="Close the preview (F7)" onClick={() => toggle("preview")} /></div>
+      <div class="player-stage" style={{ background: BACKDROPS[ui.backdrop][0] }}>
+        <canvas ref={(el) => { canvas = el; }} class={{ pixels: scale() >= wholeScale(1) }} style={{ width: `${props.doc.w * scale()}px`, height: `${props.doc.h * scale()}px` }} role="img" aria-label="Preview" />
       </div>
       <div class="row">
         <Show when={moving()}><IconButton icon={playing() ? "pause" : "play"} label={playing() ? "Pause" : "Play"} onClick={() => setPlaying(!playing())} /></Show>
-        <button type="button" class="tiny" title="Preview size" onClick={() => setSize(size() >= 4 ? 1 : size() + 1)}>{size()}×</button>
+        <button type="button" class="tiny" title="Preview size" disabled={wholeScale(most()) <= wholeScale(1)} onClick={() => setSize(size() >= 4 || wholeScale(size() + 1) > most() ? 1 : size() + 1)}>{scale() < wholeScale(1) ? "Fit" : `${Math.min(size(), Math.round(scale() / wholeScale(1)))}×`}</button>
         <span class="backdrops">
-          <For each={Object.keys(BACKDROPS) as Backdrop[]}>{(b) => <button type="button" class={["dot", { on: props.backdrop === b }]} aria-label={`Background: ${b}`} title={b} style={{ background: b === "checker" ? "repeating-conic-gradient(#777 0 25%, #aaa 0 50%) 0 0/8px 8px" : BACKDROPS[b][0] }} onClick={() => props.onBackdrop(b)} />}</For>
+          <For each={Object.keys(BACKDROPS) as Backdrop[]}>{(b) => <button type="button" class={["dot", { on: ui.backdrop === b }]} aria-label={`Background: ${b}`} title={b} style={{ background: b === "checker" ? "repeating-conic-gradient(#777 0 25%, #aaa 0 50%) 0 0/8px 8px" : BACKDROPS[b][0] }} onClick={() => set({ backdrop: b })} />}</For>
         </span>
       </div>
       <Show when={holds() && things().length}>

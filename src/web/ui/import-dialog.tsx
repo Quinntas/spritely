@@ -158,7 +158,7 @@ export const ImportDialog = (props: { files: File[]; onClose: () => void }) => {
             <Show when={sources().some((s) => !s.sheet)}>
               <Check checked={slice()} onChange={setSlice}>Cut into frames</Check>
               <Show when={slice()}>
-                <Field label="Size of a frame"><span class="row"><NumberInput label="Width" min={1} max={256} value={cell()[0]} onChange={(w) => setCell([w, cell()[1]])} /><span>×</span><NumberInput label="Height" min={1} max={256} value={cell()[1]} onChange={(h) => setCell([cell()[0], h])} /></span></Field>
+                <Field label="Size of a frame"><span class="row"><NumberInput label="Width" min={1} max={MAX_SIDE} value={cell()[0]} onChange={(w) => setCell([w, cell()[1]])} /><span>×</span><NumberInput label="Height" min={1} max={MAX_SIDE} value={cell()[1]} onChange={(h) => setCell([cell()[0], h])} /></span></Field>
                 <Check checked={split()} onChange={setSplit}>Every frame is its own sprite</Check>
                 <Show when={!split()}><Check checked={rows()} onChange={setRows}>Every row is a clip</Check></Show>
               </Show>

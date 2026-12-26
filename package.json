@@ -7,6 +7,8 @@
     "dev": "bun scripts/dev.ts",
     "build": "vite build",
     "start": "bun src/server/main.ts",
+    "desktop": "bun scripts/desktop.ts run",
+    "desktop:build": "bun scripts/desktop.ts build",
     "test": "bun test tests",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
