@@ -8,6 +8,8 @@ extraResources:
   - { from: ../dist, to: dist }
 electronLanguages: [en-US, en]
 npmRebuild: false
+# the older default needs FUSE 2, which new Linux systems no longer have
+toolsets: { appimage: 1.0.3 }
 publish: null
 
 win:
