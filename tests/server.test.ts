@@ -1,0 +1,185 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { unzipSync } from "fflate";
+import type { Job, SpriteMeta, Take } from "../src/shared/types.ts";
+import { drawAnswer, mockModel, type Reply, type Seen } from "./mock-model.ts";
+
+const data = mkdtempSync(join(tmpdir(), "spritely-"));
+let answer: (seen: Seen, count: number) => Reply = (seen) => ({ text: drawAnswer(seen) });
+const model = mockModel((seen, count) => answer(seen, count));
+let child: ReturnType<typeof Bun.spawn>;
+let base = "";
+
+const start = async () => {
+  child = Bun.spawn(["bun", "src/server/main.ts"], { env: { ...process.env, PORT: "0", SPRITELY_DATA: data, SPRITELY_RETRY_MS: "30" }, stdout: "pipe", stderr: "inherit" });
+  const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+  base = /http:\S+/.exec(new TextDecoder().decode((await reader.read()).value))![0];
+  reader.releaseLock();
+};
+const api = async <T = any>(method: string, path: string, body?: unknown): Promise<T> => {
+  const response = await fetch(`${base}/api${path}`, { method, ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) });
+  const value = await response.json();
+  if (!response.ok) throw new Error((value as any).error);
+  return value as T;
+};
+let project = "";
+let credential = "";
+const job = async (id: string) => (await api(`GET`, `/projects/${project}`)).jobs.find((j: Job) => j.id === id) as Job;
+const until = async (id: string, ...status: string[]): Promise<Job> => {
+  for (let i = 0; i < 250; i++) {
+    const j = await job(id);
+    if (status.includes(j?.status)) return j;
+    await Bun.sleep(20);
+  }
+  throw new Error(`job stayed ${JSON.stringify(await job(id))}`);
+};
+const choice = () => ({ credentialId: credential, model: "mock-1" });
+const clips = [{ name: "idle", loop: "loop", ms: 400, frames: ["standing", "breathing"] }, { name: "walk", loop: "loop", ms: 90, frames: ["contact", "down", "passing", "up"] }];
+const make = async (name: string, params: object = {}, more: object = {}) => {
+  const [sprite] = await api<SpriteMeta[]>("POST", "/sprites/batch", {
+    projectId: project, items: [{ name, kind: "character", w: 24, h: 32, folder: "people" }],
+    draw: { choices: [choice()], variants: 1, params: { instructions: "", passes: 0, clips, ...params }, ...more },
+  });
+  const jobs: Job[] = (await api("GET", `/projects/${project}`)).jobs.filter((j: Job) => j.spriteId === sprite.id);
+  return { sprite, jobs };
+};
+
+beforeAll(async () => {
+  await start();
+  project = (await api("GET", "/state")).projects[0].id;
+  credential = (await api("POST", "/credentials", { provider: "openai-compatible", baseUrl: model.url, secret: "k", model: "mock-1" })).id;
+});
+afterAll(async () => { child.kill(); await child.exited; model.stop(); rmSync(data, { recursive: true, force: true }); });
+
+test("the key is not readable on disk or over the API", async () => {
+  const state = JSON.stringify(await api("GET", "/state"));
+  expect(state).toContain("Mock One");
+  expect(state).not.toContain("embedding");
+  await api("PATCH", `/credentials/${credential}`, { secret: "sk-very-secret" });
+  expect(JSON.stringify(await api("GET", "/state"))).not.toContain("very-secret");
+  for (const file of ["spritely.db", "spritely.db-wal"]) expect(readFileSync(join(data, file)).includes("very-secret")).toBe(false);
+});
+
+test("other sites can't use the API", async () => {
+  expect((await fetch(`${base}/api/state`, { headers: { origin: "https://evil.example" } })).status).toBe(403);
+  expect((await fetch(`${base}/api/state`, { headers: { host: "evil.example" } })).status).toBe(403);
+  expect((await fetch(`${base}/api/jobs`, { method: "POST", body: "{}", headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+});
+
+test("draws a sheet clip by clip, checks it, and puts it in place", async () => {
+  model.requests.length = 0;
+  const { sprite, jobs } = await make("Guard", { passes: 1 });
+  const done = await until(jobs[0].id, "done", "failed");
+  expect(done.error).toBeUndefined();
+  expect(model.requests.map((r) => /strict art director/.test(r.text))).toEqual([false, false, true]);
+  expect(model.requests[1].images).toBe(1);
+  expect(model.requests[1].text).toContain("copies of frame 0");
+  const full = await api("GET", `/sprites/${sprite.id}`);
+  expect([full.frames, full.doc.clips.map((c: any) => c.name), full.doc.frames[3].ms]).toEqual([6, ["idle", "walk"], 90]);
+  const takes: Take[] = await api("GET", `/sprites/${sprite.id}/takes`);
+  expect(takes.map((t) => [t.status, t.note])).toEqual([["used", "Looks right."]]);
+});
+
+test("a usage limit costs one step, and the queue waits and goes on", async () => {
+  model.requests.length = 0;
+  let refused = 0;
+  answer = (seen, count) => (count === 2 && !refused++ ? { status: 429, headers: { "retry-after": "1" }, error: { message: "Limit reached", code: "rate_limit_exceeded" } } : { text: drawAnswer(seen) });
+  const { jobs } = await make("Smith");
+  const waiting = await until(jobs[0].id, "waiting");
+  expect(waiting.error).toBe("Limit reached");
+  expect(waiting.retryAt).toBeGreaterThan(Date.now());
+  await until(jobs[0].id, "done");
+  expect(model.requests.length).toBe(3); // idle, walk refused, walk
+  expect(model.requests[2].text).toContain("frames 2 to 5");
+});
+
+test("a job that waits for a key can go on with another model", async () => {
+  answer = () => ({ status: 401, error: { message: "bad key" } });
+  const { jobs } = await make("Miller");
+  const waiting = await until(jobs[0].id, "waiting");
+  expect(waiting.retryAt).toBeUndefined();
+  answer = (seen) => (seen.body.model === "mock-2" ? { text: drawAnswer(seen) } : { status: 500, error: { message: "wrong model" } });
+  await api("POST", "/jobs/retry", { ids: [jobs[0].id], choice: { ...choice(), model: "mock-2" } });
+  expect((await until(jobs[0].id, "done", "failed")).modelLabel).toBe("mock-2");
+});
+
+test("models without eyes still draw; busy providers are asked again; chatter fails clearly", async () => {
+  let busy = 0;
+  model.requests.length = 0;
+  answer = (seen) => {
+    if (seen.images) return { status: 400, error: { message: "This model does not support image input" } };
+    if (busy++ === 0) return { status: 503, error: { message: "overloaded" } };
+    if (busy === 2) return { text: "@frame 0\n@px", cut: true };
+    return { text: drawAnswer(seen) };
+  };
+  const { jobs } = await make("Baker");
+  expect((await until(jobs[0].id, "done", "failed")).error).toBeUndefined();
+  answer = () => ({ text: "I'm sorry, I can only write text." });
+  const second = await make("Cook");
+  expect((await until(second.jobs[0].id, "failed", "done")).error).toContain("without drawing: “I'm sorry");
+});
+
+test("a restart picks the queue up again", async () => {
+  model.requests.length = 0;
+  answer = (seen) => ({ text: drawAnswer(seen), delay: seen.text.includes("frames 2 to 5") ? 40 : 0 });
+  const { jobs } = await make("Watchman");
+  while (model.requests.length < 2) await Bun.sleep(10);
+  const live = await api("GET", `/jobs/${jobs[0].id}/live`);
+  expect([live.editable, live.phase]).toEqual([[2, 3, 4, 5], "Drawing part 2 of 2"]);
+  child.kill();
+  await child.exited;
+  answer = (seen) => ({ text: drawAnswer(seen) });
+  await start();
+  await until(jobs[0].id, "done");
+  expect(model.requests.filter((r) => r.text.includes("frames 2 to 5")).length).toBe(2);
+  expect(model.requests.filter((r) => r.text.includes("Draw frames 0, 1.")).length).toBe(1);
+});
+
+test("variants become takes to choose from, remarks reach the next one, in-betweens and new clips are added", async () => {
+  const { sprite, jobs } = await make("Farmer", {}, { variants: 2 });
+  await Promise.all(jobs.map((j) => until(j.id, "done")));
+  let takes: Take[] = await api("GET", `/sprites/${sprite.id}/takes`);
+  expect(takes.map((t) => t.status).sort()).toEqual(["open", "used"]);
+  const open = takes.find((t) => t.status === "open")!;
+  await api("PATCH", `/takes/${open.id}`, { status: "rejected", remark: "the hat is too tall" });
+  model.requests.length = 0;
+  const [between] = await api<Job[]>("POST", "/jobs", { ids: [sprite.id], kind: "inbetween", choices: [choice()], variants: 1, params: { instructions: "", passes: 0, between: { from: 2, to: 3, count: 1 } } });
+  const done = await until(between.id, "done", "failed");
+  expect(model.requests[0].text).toContain("the hat is too tall");
+  const [animate] = await api<Job[]>("POST", "/jobs", { ids: [sprite.id], kind: "animate", choices: [choice()], variants: 1, params: { instructions: "", passes: 0, takeId: done.takeId, clips: [{ name: "jump", loop: "once", ms: 120, frames: ["rising"] }] } });
+  const last = await until(animate.id, "done", "failed");
+  const full = await api("POST", `/takes/${last.takeId}/use`);
+  expect(full.doc.clips.map((c: any) => [c.name, c.from, c.to])).toEqual([["idle", 0, 1], ["walk", 2, 6], ["jump", 7, 7]]);
+  takes = await api("GET", `/sprites/${sprite.id}/takes`);
+  expect(takes.filter((t) => t.status === "used").length).toBe(1);
+  expect((await api("GET", `/sprites/${sprite.id}/history`)).length).toBe(1);
+});
+
+test("exports many sprites at once, as a download and into a folder", async () => {
+  const sprites: SpriteMeta[] = (await api("GET", `/projects/${project}`)).sprites.filter((s: SpriteMeta) => s.frames > 1);
+  const options = { sheet: true, data: true, frames: true, gif: true, text: true, atlas: true, scale: 2 };
+  const ids = sprites.map((s) => s.id);
+  const response = await fetch(`${base}/api/export`, { method: "POST", body: JSON.stringify({ projectId: project, ids, options }) });
+  if (!response.ok) throw new Error(await response.text());
+  const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
+  expect(Object.keys(files)).toEqual(expect.arrayContaining(["people/guard.png", "people/guard.json", "people/guard/walk-3.png", "people/guard.walk.gif", "people/guard.txt", "my-game-atlas.png"]));
+  const sheet = Buffer.from(files["people/guard.png"]);
+  expect([sheet.readUInt32BE(16), sheet.readUInt32BE(20)]).toEqual([24 * 4 * 2, 32 * 2 * 2]);
+  expect(new TextDecoder().decode(files["people/guard.walk.gif"].slice(0, 6))).toBe("GIF89a");
+  const info = JSON.parse(new TextDecoder().decode(files["people/guard.json"]));
+  expect(info.frames["guard 0"].anchors.hand).toEqual({ x: 28, y: 38, angle: 0 });
+  const dir = join(data, "out");
+  const wrote = await api("POST", "/export", { projectId: project, ids, options: { ...options, frames: false }, to: "folder", dir });
+  expect(readFileSync(join(dir, "people/guard.json"), "utf8")).toContain("frameTags");
+  expect(wrote.dir).toBe(dir);
+  expect(api("POST", "/export", { projectId: project, ids, to: "folder", dir: "relative" })).rejects.toThrow("full path");
+});
+
+test("an older drawing can't overwrite a newer one", async () => {
+  const [s]: SpriteMeta[] = (await api("GET", `/projects/${project}`)).sprites;
+  const { doc, rev } = await api("GET", `/sprites/${s.id}`);
+  await api("PUT", `/sprites/${s.id}/doc`, { doc, rev });
+  expect(api("PUT", `/sprites/${s.id}/doc`, { doc, rev })).rejects.toThrow("changed somewhere else");
+});

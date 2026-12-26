@@ -1,0 +1,153 @@
+/** What travels between server and browser. */
+import type { Finding, SpriteKind } from "./checks.ts";
+import type { DocWire, LoopMode } from "./doc.ts";
+import type { Effort, ModelInfo, ProviderId } from "./models.ts";
+import type { Ramp } from "./palette.ts";
+import type { SheetLayout } from "./sheet.ts";
+
+export interface Project {
+  id: string;
+  name: string;
+  /** How everything looks; goes into every request. */
+  style: string;
+  /** Short remarks kept from earlier rounds. */
+  rules: string[];
+  palette: Ramp[];
+  lock: boolean;
+  /** Pixels per block. */
+  tile: number;
+  /** Height of people in pixels, 0 for none. */
+  figure: number;
+  exportDir: string;
+  createdAt: number;
+}
+
+export type SpriteStatus = "draft" | "approved";
+
+export interface SpriteMeta {
+  id: string;
+  projectId: string;
+  name: string;
+  folder: string;
+  kind: SpriteKind;
+  status: SpriteStatus;
+  /** Shown to models as an example of the look. */
+  example: boolean;
+  brief: string;
+  w: number;
+  h: number;
+  frames: number;
+  rev: number;
+  updatedAt: number;
+  /** Takes nobody decided on yet. */
+  openTakes: number;
+  findings: number;
+}
+
+export interface SpriteFull extends SpriteMeta { doc: DocWire }
+
+export type JobKind = "draw" | "edit" | "animate" | "inbetween" | "fix";
+export type JobStatus = "queued" | "running" | "waiting" | "done" | "failed" | "cancelled";
+
+export interface ModelChoice { credentialId: string; model: string; effort?: Effort }
+
+export interface JobParams {
+  instructions: string;
+  /** Plan of the frames to draw (`draw`), or the clip to add (`animate`). */
+  clips?: { name: string; loop: LoopMode; ms: number; frames: string[] }[];
+  /** Frames to change (`edit`, `fix`). */
+  frames?: number[];
+  /** Between which frames, and how many (`inbetween`). */
+  between?: { from: number; to: number; count: number };
+  /** Start from this take instead of the sprite. */
+  takeId?: string;
+  /** Times the model looks at its own drawing and corrects it. */
+  passes: number;
+  referenceIds?: string[];
+}
+
+export interface Job {
+  id: string;
+  projectId: string;
+  spriteId: string;
+  spriteName: string;
+  kind: JobKind;
+  params: JobParams;
+  choice: ModelChoice;
+  modelLabel: string;
+  status: JobStatus;
+  error?: string;
+  /** When a waiting job tries again. */
+  retryAt?: number;
+  createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  takeId?: string;
+}
+
+export interface Take {
+  id: string;
+  spriteId: string;
+  jobId?: string;
+  label: string;
+  note: string;
+  status: "open" | "used" | "rejected";
+  remark: string;
+  createdAt: number;
+  doc: DocWire;
+  findings: Finding[];
+}
+
+export interface Reference { id: string; projectId: string; name: string; note: string; always: boolean; w: number; h: number }
+
+export interface Credential {
+  id: string;
+  provider: ProviderId;
+  label: string;
+  baseUrl?: string;
+  model: string;
+  effort?: Effort;
+  isDefault: boolean;
+  /** Read from the account; empty until then. */
+  models: ModelInfo[];
+  needsReconnect?: boolean;
+}
+
+export interface ExportOptions {
+  sheet: boolean;
+  data: boolean;
+  frames: boolean;
+  gif: boolean;
+  text: boolean;
+  atlas: boolean;
+  layers: boolean;
+  layout: SheetLayout;
+  gap: number;
+  scale: number;
+  folders: boolean;
+}
+
+export type ServerEvent =
+  | { type: "job"; job: Job }
+  | { type: "live"; jobId: string; at: number; text: string }
+  | { type: "live-reset"; jobId: string }
+  | { type: "sprite"; sprite: SpriteMeta }
+  | { type: "sprite-removed"; id: string }
+  | { type: "take"; spriteId: string }
+  | { type: "credentials" }
+  | { type: "project"; project: Project };
+
+/** Everything a browser needs to follow a drawing from the middle. */
+export interface LiveState {
+  base: DocWire;
+  text: string;
+  editable: number[] | null;
+  grow: boolean;
+  /** Notes such as "looking at the result". */
+  phase: string;
+}
+
+export const DEFAULT_EXPORT: ExportOptions = {
+  sheet: true, data: true, frames: false, gif: false, text: false, atlas: false, layers: false,
+  layout: "clips", gap: 0, scale: 1, folders: true,
+};

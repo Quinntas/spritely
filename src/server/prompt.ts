@@ -1,0 +1,157 @@
+/** What a model is told. The rules come from what went wrong while drawing a real game. */
+import { type Finding, runChecks, type SpriteKind } from "../shared/checks.ts";
+import { flatten, type SpriteDoc } from "../shared/doc.ts";
+import type { PlanClip } from "../shared/templates.ts";
+import { encodeFrames, encodeKeys } from "../shared/script.ts";
+import type { Project } from "../shared/types.ts";
+import type { Part } from "./llm.ts";
+import { contactSheet } from "./png.ts";
+
+export const SYSTEM = `You are a senior pixel artist. You draw sprites for a game by writing drawing commands. A program paints each line the moment you write it, so the person watches the picture grow.
+
+# Drawing commands
+One command per line. x counts from 0 at the left, y from 0 at the top.
+@key a oak3        the sign "a" now means tone 3 of the ramp "oak" (tone 0 is the darkest). A sign is one character. "#rrggbb" works too where the palette is open.
+@frame 2           go to frame 2 (frames count from 0). "@frame 2 ms=90" also sets how long it shows.
+@rows 0 0          the lines that follow are rows of pixels starting at x 0, y 0. One character is one pixel: "." is clear, "~" keeps what is there. Prefix each row with its y and a bar, like "07|..aab..", so you never lose count. What you leave out at the end of a row that starts at x 0 becomes clear; end the row with "~" to keep the rest. Rows you don't write stay as they are.
+@px a 3,4 5,4      single pixels
+@line 0 0 5 5 a    @rect x y w h a    @ellipse x y w h a
+@copy 0            fill this frame with a copy of frame 0, to change only what moves
+@move x y w h dx dy    lift the pixels in that box and put them down moved by dx, dy
+@swap a b          recolour a into b in this frame
+@flip h            mirror the frame (h or v)
+@clear             empty the frame (or "@clear x y w h")
+@anchor hand 21 14 90    mark a point of this frame; the angle in degrees is where a held thing points, 0 right, 90 down, -90 up
+@note text         one short remark to the person
+@done              last line
+
+Answer with commands only: no prose, no code fence. Define all signs first, then draw frame by frame.
+
+# How to draw
+- Before the first row, settle the silhouette, its height in rows, the light, and which ramps you use. Think in shapes and volumes, then in pixels.
+- Every pixel is one pixel. Never draw with 2x2 blocks, never leave loose pixels, no dithering unless asked, no blur, no in-between "anti-aliasing" colours against the clear background.
+- Light comes from the upper left unless the style says otherwise. Give each material its own ramp and use at least four tones of it: shadow, base, light, highlight. Shade with the ramp's neighbouring tones, not with black or white.
+- Outline with the darkest tone of the thing itself, not with one flat black line around everything. Leave the outline open or lighter where light hits.
+- Colours stay rich: a sprite needs both dark and light tones to read at real size. Avoid muddy, all-grey or washed-out results.
+- Shapes are real objects with believable proportion, not icons, stickers or cartoons with giant heads, unless the style asks for it.
+- Clusters are clean: lines step evenly (no jagged 1-2-1-3 staircases), curves change gradually, corners are not doubled.
+- Texture belongs to the surface: follow its form with small uneven clusters. No random noise, no repeated stamps.
+- Use the canvas you are given. The thing stands on the bottom ground row stated in the task and is centred on its body.
+
+# People and creatures
+- Seen from the side, facing right: the eye is near the front of the face, not in the middle; the nose points right; the back of the head carries more hair than the front.
+- Head, chest, hips and feet stand above each other. The body never leans back.
+- Everyone of the same kind has the same height, the same eye row and the same foot row.
+- Draw empty hands. Tools and weapons are separate sprites the game puts in the hand, so mark "@anchor shoulder" and "@anchor hand" in every frame.
+
+# Motion
+- Start a new frame with @copy of the nearest finished one and change only what moves. Head, torso and clothes keep their exact pixels and colours in all frames; they shift as whole blocks by whole pixels.
+- Nothing stretches, shrinks or tears. Limbs keep their length. Rows of one body part never slide against each other.
+- Movement is small: a walking hand swings about two or three pixels from the hip, a breathing chest moves one pixel, the head bobs one pixel at most. No frame may stand out as more extreme than the others.
+- Feet that carry weight stay on the ground row.
+- The last frame of a loop leads back into the first.`;
+
+const KINDS: Record<SpriteKind, string> = {
+  character: "a person",
+  creature: "a creature",
+  item: "an item (inventory icon and held in the hand), lit so its material is clear",
+  prop: "an object standing in the world",
+  tile: "a repeating ground or wall tile: fill the whole canvas, the left edge continues at the right and the top at the bottom, with no single mark that would show as a pattern when repeated",
+  effect: "an effect: bright, readable for a moment, clear background",
+};
+
+const frameList = (frames: readonly number[]): string =>
+  frames.length > 2 && frames.at(-1)! - frames[0] === frames.length - 1 ? `${frames[0]} to ${frames.at(-1)}` : frames.join(", ");
+
+export const projectText = (project: Project): string => {
+  const out = [`# The game's look\n${project.style.trim() || "Crisp single-pixel art."}`];
+  if (project.rules.length) out.push(`# Standing remarks from the person\n${project.rules.map((r) => `- ${r}`).join("\n")}`);
+  const size = [
+    project.tile ? `One block of the world is ${project.tile}x${project.tile} pixels.` : "",
+    project.figure ? `A grown person is ${project.figure} pixels tall with outline. Size everything else against that.` : "",
+  ].filter(Boolean);
+  if (size.length) out.push(`# Scale\n${size.join(" ")}`);
+  if (project.palette.length)
+    out.push(
+      `# Palette (${project.lock ? "only these colours exist" : "prefer these colours"}), dark to light\n` +
+      project.palette.map((r) => `${r.name}0-${r.name}${r.colors.length - 1}: ${r.colors.join(" ")}${r.use ? `  (${r.use})` : ""}`).join("\n"),
+    );
+  return out.join("\n\n");
+};
+
+export interface Example { name: string; doc: SpriteDoc }
+export interface Picture { name: string; note: string; png: Uint8Array }
+
+export interface Task {
+  project: Project;
+  name: string;
+  kind: SpriteKind;
+  brief: string;
+  instructions: string;
+  /** The drawing as it stands. */
+  doc: SpriteDoc;
+  /** Frames this request may change. */
+  editable: number[];
+  /** Clips and what each frame shows; `at` is the first frame. */
+  plan: (PlanClip & { at: number })[];
+  mode: "draw" | "edit" | "inbetween" | "review";
+  /** Finished frames to follow. */
+  context: number[];
+  examples: Example[];
+  pictures: Picture[];
+  turnedDown: string[];
+}
+
+export const buildParts = (task: Task): Part[] => {
+  const { doc, project, editable } = task;
+  const parts: Part[] = [{ type: "text", text: projectText(project) }];
+  const text = (t: string) => parts.push({ type: "text", text: t });
+
+  for (const example of task.examples) {
+    const shown = example.doc.frames.map((_, i) => i).slice(0, 8);
+    text(`# Approved sprite "${example.name}", ${example.doc.w}x${example.doc.h}. Match its finish, shading and outline, not its subject.`);
+    parts.push({ type: "image", png: contactSheet(example.doc, shown, 768) });
+    text(`${encodeKeys(example.doc, project.palette)}\n${encodeFrames(example.doc, [0])}`);
+  }
+  for (const picture of task.pictures) {
+    text(`# Reference "${picture.name}"${picture.note ? `: ${picture.note}` : ""}. Learn from it; redraw in this game's look and size.`);
+    parts.push({ type: "image", png: picture.png });
+  }
+
+  const ground = doc.pivot.y;
+  const spec = [
+    `# Task\n${task.name}: ${KINDS[task.kind]}.`,
+    task.brief.trim(),
+    `Canvas ${doc.w}x${doc.h} (x 0-${doc.w - 1}, y 0-${doc.h - 1}), ${doc.frames.length} frame${doc.frames.length > 1 ? "s" : ""}.`,
+    task.kind === "tile" ? "" : task.kind === "effect" || task.kind === "item" ? "Centre it with a clear margin of at least one pixel." : `The lowest pixels stand on row ${ground}; the body's middle is at x ${doc.pivot.x}.`,
+    task.kind === "character" && project.figure ? `Standing, the person covers rows ${ground - project.figure + 1} to ${ground}, exactly ${project.figure} rows.` : "",
+    doc.layers.length > 1 ? `Layers, bottom first: ${doc.layers.map((l) => l.name).join(", ")}. Switch with "@layer name".` : "",
+  ].filter(Boolean);
+  if (task.plan.length)
+    spec.push("Frame plan:\n" + task.plan.map((c) => `${c.name} (${c.loop === "loop" ? "loops" : c.loop === "once" ? "plays once" : "back and forth"}, ${c.ms} ms a frame)\n${c.frames.map((f, i) => `  frame ${c.at + i}: ${f}`).join("\n")}`).join("\n"));
+  if (task.turnedDown.length) spec.push(`Earlier takes were turned down for this:\n${task.turnedDown.map((r) => `- ${r}`).join("\n")}`);
+  text(spec.join("\n"));
+
+  const filled = (i: number) => flatten(doc, i).some((v) => v !== 0);
+  const known = [...new Set([...task.context, ...editable])].filter((i) => doc.frames[i] && filled(i)).sort((a, b) => a - b);
+  if (known.length) {
+    const all = doc.frames.map((_, i) => i).filter(filled);
+    text(`# The drawing now (${all.length} frame${all.length > 1 ? "s" : ""}, numbers above each, a thin line every 8 pixels that is not part of it)`);
+    parts.push({ type: "image", png: contactSheet(doc, all.length > 40 ? known : all) });
+    text(`The same as text. These signs are already defined for you.\n${encodeKeys(doc, project.palette)}\n${encodeFrames(doc, known)}`);
+  }
+
+  if (task.mode === "draw") text(`# Do this\nDraw frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}.${task.context.length ? ` ${editable.length > 1 ? "They start as copies" : "It starts as a copy"} of frame ${task.context[0]}, so change only what moves.` : ""}${known.length ? " Keep the same character or thing, colours and size as in the finished frames; copy from them where you can." : ""}${task.instructions ? `\n${task.instructions}` : ""}`);
+  if (task.mode === "edit") text(`# Do this\n${task.instructions || "Draw a better version: clearer silhouette, richer shading, cleaner clusters. Keep what already works."}\nChange only frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}. Small changes: use @px, @move and "~" and leave the rest alone. When much changes, write the whole frame again.`);
+  if (task.mode === "inbetween") text(`# Do this\nFrame${editable.length > 1 ? "s" : ""} ${frameList(editable)} lie${editable.length > 1 ? "" : "s"} between finished drawings. A program put a rough guess there. Make each a clean drawing halfway in the movement: parts whole, limbs at full length, outline closed, no scattered pixels.${task.instructions ? `\n${task.instructions}` : ""}`);
+  if (task.mode === "review") {
+    const found = runChecks(doc, { kind: task.kind, ramps: project.palette, lock: project.lock, figure: project.figure })
+      .filter((f) => !f.frames || f.frames.some((i) => editable.includes(i)));
+    text(reviewText(found, editable, task.instructions));
+  }
+  return parts;
+};
+
+const reviewText = (findings: readonly Finding[], editable: readonly number[], wish: string): string => `# Do this
+Look at the picture above as a strict art director, at real size and enlarged. Compare it with the task${wish ? ` ("${wish}")` : ""} and the game's look. Is it clearly the thing at first glance? Are proportions, face, hands and feet right? Is the light consistent, is there enough contrast, are edges clean? Between frames, does anything jump, stretch or change colour?
+${findings.length ? `Measured problems:\n${findings.map((f) => `- ${f.text}`).join("\n")}\n` : ""}Correct what is wrong in frame${editable.length > 1 ? "s" : ""} ${frameList(editable)} with the smallest changes that fix it; redraw a frame whole only when it needs it. If it is good, write only "@note" with what you checked, then "@done".`;

@@ -1,0 +1,339 @@
+/**
+ * What the eye catches too late, measured: limbs flung out in one frame, feet
+ * that slide, people of different heights, torn rows, stray pixels, colours off
+ * the palette, pictures drawn at two pixel sizes.
+ */
+import { contentBox, type Box, flatten, playOrder, shiftClips, type SpriteDoc } from "./doc.ts";
+import { chromaOf, labOf, nameOfColor, nearestColor, paletteColors, type Ramp } from "./palette.ts";
+
+export type SpriteKind = "character" | "creature" | "item" | "prop" | "tile" | "effect";
+
+export interface Finding {
+  code: string;
+  severity: "error" | "warn";
+  text: string;
+  /** Frames it is about. */
+  frames?: number[];
+  /** Pixels to point at in the first of those frames. */
+  pixels?: [number, number][];
+  fix?: "snap" | "strays" | "baseline" | "duplicates";
+}
+
+export interface CheckContext {
+  kind: SpriteKind;
+  ramps?: readonly Ramp[];
+  lock?: boolean;
+  /** How tall people are, outline included. */
+  figure?: number;
+}
+
+const neighbours = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
+
+export const strayPixels = (px: Uint8Array, w: number, h: number): [number, number][] => {
+  const out: [number, number][] = [];
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (!px[y * w + x]) continue;
+      if (!neighbours.some(([dx, dy]) => x + dx >= 0 && y + dy >= 0 && x + dx < w && y + dy < h && px[(y + dy) * w + x + dx]))
+        out.push([x, y]);
+    }
+  return out;
+};
+
+const median = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+};
+
+const spread = (values: number[]): number => Math.max(...values) - Math.min(...values);
+
+/** Largest n for which the whole picture is made of n × n squares. */
+export const pixelSize = (frames: readonly Uint8Array[], w: number, h: number): number => {
+  for (const n of [4, 3, 2]) {
+    for (let oy = 0; oy < n; oy++)
+      for (let ox = 0; ox < n; ox++) {
+        let same = true;
+        let cells = 0;
+        for (const px of frames) {
+          for (let y = 0; same && y < h; y++)
+            for (let x = 0; x < w; x++) {
+              const bx = x - ((((x - ox) % n) + n) % n);
+              const by = y - ((((y - oy) % n) + n) % n);
+              if (px[y * w + x] !== (bx < 0 || by < 0 ? 0 : px[by * w + bx])) { same = false; break; }
+              if (px[y * w + x]) cells++;
+            }
+          if (!same) break;
+        }
+        if (same && cells > n * n * 6) return n;
+      }
+  }
+  return 1;
+};
+
+/** For each row the sideways shift that best maps it on the next frame, or undefined for an empty or changed row. */
+const rowShifts = (a: Uint8Array, b: Uint8Array, w: number, h: number): (number | undefined)[] =>
+  Array.from({ length: h }, (_, y) => {
+    let solid = 0;
+    for (let x = 0; x < w; x++) if (a[y * w + x]) solid++;
+    if (solid < 4) return undefined;
+    let best: number | undefined;
+    let bestMiss = Math.max(1, solid * 0.12);
+    for (const d of [0, 1, -1, 2, -2, 3, -3]) {
+      let miss = 0;
+      for (let x = -3; x < w + 3; x++) {
+        const from = x >= 0 && x < w ? a[y * w + x] : 0;
+        const to = x + d >= 0 && x + d < w ? b[y * w + x + d] : 0;
+        if (from !== to) miss++;
+      }
+      if (miss < bestMiss) { bestMiss = miss; best = d; }
+    }
+    return best;
+  });
+
+export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
+  const { w, h } = doc;
+  const out: Finding[] = [];
+  const pictures = doc.frames.map((_, i) => flatten(doc, i));
+  const boxes = pictures.map((px) => contentBox(px, w, h));
+  const empty = boxes.flatMap((b, i) => (b ? [] : [i]));
+  if (empty.length === doc.frames.length) return [{ code: "empty", severity: "error", text: "Nothing is drawn yet." }];
+  if (empty.length)
+    out.push({ code: "empty-frame", severity: "error", text: `${list(empty)} ${empty.length > 1 ? "are" : "is"} empty.`, frames: empty });
+
+  /* colour */
+  const used = new Uint8Array(256);
+  for (const px of pictures) for (const v of px) used[v] = 1;
+  const colors = doc.colors.filter((_, i) => used[i + 1]);
+  const ramps = context.ramps ?? [];
+  if (context.lock && ramps.length) {
+    const off = colors.filter((c) => !nameOfColor(ramps, c));
+    if (off.length)
+      out.push({ code: "palette", severity: "error", text: `${off.length} colour${off.length > 1 ? "s are" : " is"} not in the project palette.`, fix: "snap" });
+  }
+  if (context.kind !== "effect" && colors.length) {
+    const light = colors.map((c) => labOf(c)[0]);
+    const pixels = pictures.reduce((sum, px) => sum + px.reduce((n, v) => n + (v ? 1 : 0), 0), 0) / pictures.length;
+    if (pixels > 90 && spread(light) < 0.35)
+      out.push({ code: "flat", severity: "warn", text: "The lightest and darkest tones are close together, so it reads as washed out." });
+    else if (pixels > 90 && colors.length < 5)
+      out.push({ code: "few-tones", severity: "warn", text: `Only ${colors.length} colours: shapes this size need shading to have volume.` });
+    if (pixels > 90 && colors.length >= 5 && Math.max(...colors.map(chromaOf)) < 0.03)
+      out.push({ code: "grey", severity: "warn", text: "Every colour is nearly grey." });
+  }
+
+  /* pixels */
+  const size = pixelSize(pictures, w, h);
+  if (size > 1)
+    out.push({ code: "pixel-size", severity: "error", text: `Drawn with ${size}×${size} blocks instead of single pixels. Next to other sprites the pixels won't match.` });
+  if (context.kind !== "effect") {
+    const strays = pictures.flatMap((px, i) => { const p = strayPixels(px, w, h); return p.length ? [{ i, p }] : []; });
+    if (strays.length)
+      out.push({
+        code: "strays", severity: "warn", fix: "strays", frames: strays.map((s) => s.i), pixels: strays[0].p,
+        text: `${strays.reduce((n, s) => n + s.p.length, 0)} loose pixel${strays.reduce((n, s) => n + s.p.length, 0) > 1 ? "s" : ""} in ${list(strays.map((s) => s.i)).toLowerCase()}.`,
+      });
+  }
+
+  if (context.kind === "tile") {
+    const seam = seamScore(pictures[0], doc);
+    if (seam > 1.9) out.push({ code: "seam", severity: "warn", text: "The edges don't continue on the other side, so a seam shows when it repeats.", frames: [0] });
+    return out;
+  }
+
+  const clipped = boxes.flatMap((b, i) => (b && (b.x0 === 0 || b.x1 === w) && w > 8 && context.kind !== "effect" && fills(b, w, h) ? [i] : []));
+  if (clipped.length)
+    out.push({ code: "clipped", severity: "warn", text: `${list(clipped)} touch${clipped.length > 1 ? "" : "es"} the side of the canvas; something may be cut off.`, frames: clipped });
+
+  /* figure */
+  const body = context.kind === "character";
+  const upright = boxes.flatMap((b, i) => (b && standing(doc, i) ? [{ b, i }] : []));
+  if (body && upright.length) {
+    const heights = upright.map(({ b }) => b.y1 - b.y0);
+    if (context.figure) {
+      const first = heights[0];
+      if (first !== context.figure)
+        out.push({ code: "figure", severity: "error", text: `Stands ${first} pixels tall. People in this project are ${context.figure}.`, frames: [upright[0].i] });
+    }
+    const { b, i } = upright[0];
+    const lean = leanOf(pictures[i], b, w);
+    if (Math.abs(lean) > Math.max(1.5, (b.x1 - b.x0) * 0.16))
+      out.push({ code: "lean", severity: "warn", text: `The head sits ${Math.abs(lean).toFixed(0)} pixels ${lean > 0 ? "right" : "left"} of the feet, so it looks like falling over.`, frames: [i] });
+  }
+
+  /* motion, clip by clip */
+  const clips = doc.clips.length ? doc.clips : doc.frames.length > 1 ? [{ name: "all", from: 0, to: doc.frames.length - 1, loop: "loop" as const }] : [];
+  for (const clip of clips) {
+    const order = playOrder({ ...clip, loop: "once" }).filter((i) => boxes[i]);
+    if (order.length < 2) continue;
+    const grounded = context.kind !== "effect" && !/jump|fall|fly|swim|climb|air|hover|die|death|sleep/i.test(clip.name);
+    if (grounded) {
+      const feet = order.map((i) => boxes[i]!.y1);
+      const floor = median(feet);
+      const off = order.filter((i) => Math.abs(boxes[i]!.y1 - floor) >= (order.length > 2 ? 1 : 2));
+      if (off.length && off.length < order.length)
+        out.push({ code: "baseline", severity: "warn", fix: "baseline", frames: off, text: `${clip.name}: the feet leave the ground line in ${list(off).toLowerCase()}.` });
+    }
+    /* reach: how far anything goes beyond the usual outline */
+    if (order.length >= 3 && context.kind !== "effect") {
+      const left = median(order.map((i) => boxes[i]!.x0));
+      const right = median(order.map((i) => boxes[i]!.x1));
+      /* a swing is meant to reach */
+      const swing = /use|attack|swing|slash|stab|thrust|punch|chop|mine|dig|throw|cast|shoot|hit/i.test(clip.name);
+      const limit = Math.max(2, Math.round((right - left) * 0.22)) * (swing ? 2 : 1);
+      const far = order.filter((i) => left - boxes[i]!.x0 > limit || boxes[i]!.x1 - right > limit);
+      if (far.length && far.length <= order.length / 2)
+        out.push({
+          code: "reach", severity: "warn", frames: far,
+          text: `${clip.name}: in ${list(far).toLowerCase()} a limb reaches ${Math.max(...far.map((i) => Math.max(left - boxes[i]!.x0, boxes[i]!.x1 - right)))} pixels further than in the rest.`,
+        });
+    }
+    /* change from one frame to the next */
+    const pairs = order.map((i, n) => [i, order[(n + 1) % order.length]] as const).slice(0, clip.loop === "loop" ? undefined : -1);
+    const change = pairs.map(([a, b]) => {
+      let diff = 0;
+      let area = 0;
+      const pa = pictures[a];
+      const pb = pictures[b];
+      for (let p = 0; p < pa.length; p++) {
+        if (pa[p] || pb[p]) area++;
+        if (pa[p] !== pb[p]) diff++;
+      }
+      return area ? diff / area : 0;
+    });
+    const same = pairs.flatMap(([, b], n) => (change[n] === 0 ? [b] : []));
+    if (same.length && order.length > 1)
+      out.push({ code: "duplicate", severity: "warn", fix: "duplicates", frames: same, text: `${clip.name}: ${list(same).toLowerCase()} repeat${same.length > 1 ? "" : "s"} the frame before.` });
+    if (order.length >= 4) {
+      const usual = median(change);
+      const jumps = pairs.flatMap(([, b], n) => (change[n] > Math.max(0.3, usual * 2.1) ? [b] : []));
+      if (jumps.length && jumps.length < order.length / 2)
+        out.push({ code: "pop", severity: "warn", frames: jumps, text: `${clip.name}: a jump into ${list(jumps).toLowerCase()}. An in-between would smooth it.` });
+    }
+    /* tearing: neighbouring rows sliding by different amounts */
+    for (const [a, b] of pairs) {
+      const shifts = rowShifts(pictures[a], pictures[b], w, h);
+      let tears = 0;
+      let known = 0;
+      for (let y = 1; y < h; y++) {
+        if (shifts[y] === undefined || shifts[y - 1] === undefined) continue;
+        known++;
+        if (shifts[y] !== shifts[y - 1]) tears++;
+      }
+      if (known > 8 && tears >= 3 && tears / known > 0.12) {
+        out.push({ code: "tear", severity: "warn", frames: [b], text: `${clip.name}: rows slide apart between frames ${a} and ${b}. Move whole parts by whole pixels.` });
+        break;
+      }
+    }
+  }
+  return out;
+};
+
+const fills = (b: Box, w: number, h: number) => !(b.x0 === 0 && b.x1 === w && b.y1 - b.y0 >= h * 0.9);
+
+const standing = (doc: SpriteDoc, index: number): boolean => {
+  const clip = doc.clips.find((c) => index >= c.from && index <= c.to);
+  return !clip || /idle|stand|breathe|blink/i.test(clip.name);
+};
+
+/** Middle of the head minus middle of the feet. */
+const leanOf = (px: Uint8Array, b: Box, w: number): number => {
+  const middle = (y0: number, y1: number) => {
+    let sum = 0;
+    let count = 0;
+    for (let y = y0; y < y1; y++) for (let x = b.x0; x < b.x1; x++) if (px[y * w + x]) { sum += x; count++; }
+    return count ? sum / count : 0;
+  };
+  const height = b.y1 - b.y0;
+  return middle(b.y0, b.y0 + Math.ceil(height * 0.3)) - middle(b.y1 - Math.ceil(height * 0.15), b.y1);
+};
+
+/** Difference across the seam compared with the difference inside; about 1 when it repeats well. */
+export const seamScore = (px: Uint8Array, doc: SpriteDoc): number => {
+  const { w, h } = doc;
+  const labs = doc.colors.map((c) => labOf(c));
+  const gap = (a: number, b: number) => {
+    if (a === b) return 0;
+    if (!a || !b) return 0.5;
+    const [p, q] = [labs[a - 1], labs[b - 1]];
+    return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  };
+  let seam = 0;
+  let inside = 0;
+  for (let y = 0; y < h; y++) {
+    seam += gap(px[y * w + w - 1], px[y * w]) / h;
+    for (let x = 1; x < w; x++) inside += gap(px[y * w + x - 1], px[y * w + x]) / (h * (w - 1));
+  }
+  let seamV = 0;
+  let insideV = 0;
+  for (let x = 0; x < w; x++) {
+    seamV += gap(px[(h - 1) * w + x], px[x]) / w;
+    for (let y = 1; y < h; y++) insideV += gap(px[(y - 1) * w + x], px[y * w + x]) / (w * (h - 1));
+  }
+  return Math.max(seam / Math.max(inside, 0.01), seamV / Math.max(insideV, 0.01));
+};
+
+export const list = (frames: readonly number[]): string => {
+  const parts: string[] = [];
+  for (let i = 0; i < frames.length; i++) {
+    let j = i;
+    while (frames[j + 1] === frames[j] + 1) j++;
+    parts.push(j > i + 1 ? `${frames[i]}–${frames[j]}` : frames.slice(i, j + 1).join(", "));
+    i = j;
+  }
+  return `Frame${frames.length > 1 ? "s" : ""} ${parts.join(", ")}`;
+};
+
+/** Repairs what has one right answer. Changes the document in place. */
+export const applyFix = (doc: SpriteDoc, finding: Finding, ramps: readonly Ramp[]): void => {
+  const { w, h } = doc;
+  switch (finding.fix) {
+    case "snap":
+      snapToPalette(doc, paletteColors(ramps));
+      return;
+    case "strays":
+      for (const i of finding.frames ?? [])
+        for (const [x, y] of strayPixels(flatten(doc, i), w, h)) for (const cel of doc.frames[i].cels) cel[y * w + x] = 0;
+      return;
+    case "baseline": {
+      const clip = doc.clips.find((c) => (finding.frames ?? []).every((f) => f >= c.from && f <= c.to)) ?? { from: 0, to: doc.frames.length - 1 };
+      const foot = (i: number) => contentBox(flatten(doc, i), w, h)?.y1;
+      const feet = Array.from({ length: clip.to - clip.from + 1 }, (_, n) => foot(clip.from + n)).filter((v) => v !== undefined);
+      const floor = median(feet);
+      for (const i of finding.frames ?? []) {
+        const at = foot(i);
+        if (at === undefined || at === floor) continue;
+        const dy = floor - at;
+        const frame = doc.frames[i];
+        frame.cels = frame.cels.map((cel) => {
+          const moved = new Uint8Array(cel.length);
+          for (let y = 0; y < h; y++) if (y - dy >= 0 && y - dy < h) moved.set(cel.subarray((y - dy) * w, (y - dy + 1) * w), y * w);
+          return moved;
+        });
+        for (const a of Object.values(frame.anchors)) a.y += dy;
+      }
+      return;
+    }
+    case "duplicates":
+      for (const i of [...(finding.frames ?? [])].sort((a, b) => b - a)) {
+        if (i === 0 || doc.frames.length < 2) continue;
+        doc.frames[i - 1].ms += doc.frames[i].ms;
+        doc.frames.splice(i, 1);
+        doc.clips = shiftClips(doc.clips, i, -1);
+      }
+      return;
+  }
+};
+
+export const snapToPalette = (doc: SpriteDoc, options: readonly string[]): void => {
+  if (!options.length) return;
+  const target: string[] = [];
+  const map = new Uint8Array(256);
+  doc.colors.forEach((hex, i) => {
+    const near = options.includes(hex) ? hex : nearestColor(hex, options);
+    let at = target.indexOf(near);
+    if (at < 0) at = target.push(near) - 1;
+    map[i + 1] = at + 1;
+  });
+  for (const f of doc.frames) for (const c of f.cels) for (let i = 0; i < c.length; i++) c[i] = map[c[i]];
+  doc.colors = target;
+};

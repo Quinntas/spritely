@@ -1,0 +1,287 @@
+/** The sprite itself: indexed pixels in frames and layers, with clips and attachment points. */
+
+export type LoopMode = "loop" | "once" | "pingpong";
+
+export interface Layer {
+  id: string;
+  name: string;
+  hidden?: boolean;
+}
+
+/** A named point that code attaches things to, such as the hand that holds a tool. */
+export interface Anchor {
+  x: number;
+  y: number;
+  /** Degrees clockwise; where a held thing points. */
+  angle?: number;
+}
+
+export interface Frame {
+  id: string;
+  ms: number;
+  /** One picture per layer, bottom first. 0 is transparent, n is `colors[n - 1]`. */
+  cels: Uint8Array[];
+  anchors: Record<string, Anchor>;
+}
+
+export interface Clip {
+  name: string;
+  from: number;
+  to: number;
+  loop: LoopMode;
+}
+
+export interface SpriteDoc {
+  w: number;
+  h: number;
+  colors: string[];
+  layers: Layer[];
+  frames: Frame[];
+  clips: Clip[];
+  /** The point that stands on the ground. */
+  pivot: { x: number; y: number };
+}
+
+export interface DocWire extends Omit<SpriteDoc, "frames"> {
+  frames: (Omit<Frame, "cels"> & { cels: string[] })[];
+}
+
+export const MAX_SIDE = 256;
+export const MAX_FRAMES = 240;
+export const MAX_COLORS = 255;
+
+let counter = 0;
+export const uid = (): string =>
+  `${Date.now().toString(36)}${(counter++ % 1296).toString(36).padStart(2, "0")}${Math.random().toString(36).slice(2, 8)}`;
+
+export const blankFrame = (doc: Pick<SpriteDoc, "w" | "h" | "layers">, ms = 120): Frame => ({
+  id: uid(),
+  ms,
+  cels: doc.layers.map(() => new Uint8Array(doc.w * doc.h)),
+  anchors: {},
+});
+
+export const newDoc = (w: number, h: number, frames = 1): SpriteDoc => {
+  const doc: SpriteDoc = {
+    w,
+    h,
+    colors: [],
+    layers: [{ id: uid(), name: "main" }],
+    frames: [],
+    clips: [],
+    pivot: { x: Math.floor(w / 2), y: h - 1 },
+  };
+  for (let i = 0; i < frames; i++) doc.frames.push(blankFrame(doc));
+  return doc;
+};
+
+export const cloneFrame = (frame: Frame, id = uid()): Frame => ({
+  id,
+  ms: frame.ms,
+  cels: frame.cels.map((c) => c.slice()),
+  anchors: Object.fromEntries(Object.entries(frame.anchors).map(([k, a]) => [k, { ...a }])),
+});
+
+export const cloneDoc = (doc: SpriteDoc): SpriteDoc => ({
+  ...doc,
+  colors: [...doc.colors],
+  layers: doc.layers.map((l) => ({ ...l })),
+  frames: doc.frames.map((f) => cloneFrame(f, f.id)),
+  clips: doc.clips.map((c) => ({ ...c })),
+  pivot: { ...doc.pivot },
+});
+
+/** All visible layers of a frame as one indexed picture. */
+export const flatten = (doc: SpriteDoc, index: number, only?: number): Uint8Array => {
+  const out = new Uint8Array(doc.w * doc.h);
+  const frame = doc.frames[index];
+  if (!frame) return out;
+  frame.cels.forEach((cel, layer) => {
+    if (only === undefined ? doc.layers[layer]?.hidden : layer !== only) return;
+    for (let i = 0; i < out.length; i++) if (cel[i]) out[i] = cel[i];
+  });
+  return out;
+};
+
+/** Little-endian ABGR words, ready for `ImageData`. */
+export const colorWords = (colors: readonly string[]): Uint32Array => {
+  const words = new Uint32Array(256);
+  colors.forEach((hex, i) => {
+    const n = Number.parseInt(hex.slice(1), 16);
+    words[i + 1] = (0xff000000 | ((n & 255) << 16) | (n & 0xff00) | ((n >> 16) & 255)) >>> 0;
+  });
+  return words;
+};
+
+/** Index of a colour, adding it when the sprite does not have it yet. */
+export const colorIndex = (doc: SpriteDoc, hex: string): number => {
+  const found = doc.colors.indexOf(hex);
+  if (found >= 0) return found + 1;
+  if (doc.colors.length >= MAX_COLORS) return doc.colors.length;
+  doc.colors.push(hex);
+  return doc.colors.length;
+};
+
+/** Drops colours no pixel uses and closes the gaps. */
+export const compactColors = (doc: SpriteDoc): void => {
+  const used = new Uint8Array(256);
+  for (const f of doc.frames) for (const c of f.cels) for (const v of c) used[v] = 1;
+  const map = new Uint8Array(256);
+  const colors: string[] = [];
+  doc.colors.forEach((hex, i) => {
+    if (used[i + 1]) {
+      colors.push(hex);
+      map[i + 1] = colors.length;
+    }
+  });
+  if (colors.length === doc.colors.length) return;
+  for (const f of doc.frames) for (const c of f.cels) for (let i = 0; i < c.length; i++) c[i] = map[c[i]];
+  doc.colors = colors;
+};
+
+export const isBlank = (doc: SpriteDoc): boolean =>
+  doc.frames.every((f) => f.cels.every((c) => c.every((v) => v === 0)));
+
+export interface Box {
+  x0: number;
+  y0: number;
+  /** Exclusive. */
+  x1: number;
+  y1: number;
+}
+
+export const contentBox = (px: Uint8Array, w: number, h: number): Box | undefined => {
+  let x0 = w;
+  let y0 = h;
+  let x1 = 0;
+  let y1 = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (px[y * w + x]) {
+        if (x < x0) x0 = x;
+        if (x >= x1) x1 = x + 1;
+        if (y < y0) y0 = y;
+        y1 = y + 1;
+      }
+  return x1 > 0 ? { x0, y0, x1, y1 } : undefined;
+};
+
+/** Changes the canvas, keeping the drawing at an offset. */
+export const resizeDoc = (doc: SpriteDoc, w: number, h: number, dx: number, dy: number): SpriteDoc => ({
+  ...cloneDoc(doc),
+  w,
+  h,
+  pivot: { x: doc.pivot.x + dx, y: doc.pivot.y + dy },
+  frames: doc.frames.map((f) => ({
+    ...f,
+    anchors: Object.fromEntries(
+      Object.entries(f.anchors).map(([k, a]) => [k, { ...a, x: a.x + dx, y: a.y + dy }]),
+    ),
+    cels: f.cels.map((c) => shifted(c, doc.w, doc.h, w, h, dx, dy)),
+  })),
+});
+
+export const shifted = (
+  px: Uint8Array, sw: number, sh: number, w: number, h: number, dx: number, dy: number,
+): Uint8Array => {
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < sh; y++) {
+    const ty = y + dy;
+    if (ty < 0 || ty >= h) continue;
+    for (let x = 0; x < sw; x++) {
+      const tx = x + dx;
+      if (tx >= 0 && tx < w) out[ty * w + tx] = px[y * sw + x];
+    }
+  }
+  return out;
+};
+
+export const clipAt = (doc: SpriteDoc, frame: number): Clip | undefined =>
+  doc.clips.find((c) => frame >= c.from && frame <= c.to);
+
+/** Keeps clips pointing at the same drawings after frames were inserted or removed. */
+export const shiftClips = (clips: readonly Clip[], at: number, count: number): Clip[] =>
+  clips.flatMap((c) => {
+    if (count >= 0) {
+      const inside = at > c.from && at <= c.to;
+      if (at <= c.from) return [{ ...c, from: c.from + count, to: c.to + count }];
+      return [inside ? { ...c, to: c.to + count } : { ...c }];
+    }
+    const end = at - count; // exclusive end of what is removed
+    const gone = (i: number) => (i < at ? i : i < end ? at : i + count);
+    const from = gone(c.from);
+    const to = c.to < at ? c.to : c.to < end ? at - 1 : c.to + count;
+    return to < from ? [] : [{ ...c, from, to }];
+  });
+
+/** The order in which the frames of a clip are shown once through. */
+export const playOrder = (clip: Pick<Clip, "from" | "to" | "loop">): number[] => {
+  const order = Array.from({ length: Math.max(0, clip.to - clip.from + 1) }, (_, i) => clip.from + i);
+  return clip.loop === "pingpong" && order.length > 2 ? [...order, ...order.slice(1, -1).reverse()] : order;
+};
+
+/* ---- storage: run lengths, then base64 ---- */
+
+const toBase64 = (bytes: Uint8Array): string => {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+};
+
+export const packCel = (px: Uint8Array): string => {
+  const out: number[] = [];
+  for (let i = 0; i < px.length; ) {
+    let run = 1;
+    while (run < 255 && i + run < px.length && px[i + run] === px[i]) run++;
+    out.push(run, px[i]);
+    i += run;
+  }
+  return toBase64(Uint8Array.from(out));
+};
+
+export const unpackCel = (text: string, size: number): Uint8Array => {
+  const raw = atob(text);
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (let i = 0; i + 1 < raw.length && at < size; i += 2) {
+    const run = raw.charCodeAt(i);
+    out.fill(raw.charCodeAt(i + 1), at, at + run);
+    at += run;
+  }
+  return out;
+};
+
+export const toWire = (doc: SpriteDoc): DocWire => ({
+  ...doc,
+  frames: doc.frames.map((f) => ({ ...f, cels: f.cels.map(packCel) })),
+});
+
+/** Reads a stored or received document, refusing shapes that would break the editor. */
+export const fromWire = (wire: DocWire): SpriteDoc => {
+  const { w, h } = wire;
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > MAX_SIDE || h > MAX_SIDE)
+    throw new Error(`A sprite is 1 to ${MAX_SIDE} pixels wide and high`);
+  if (!Array.isArray(wire.frames) || wire.frames.length < 1 || wire.frames.length > MAX_FRAMES)
+    throw new Error(`A sprite has 1 to ${MAX_FRAMES} frames`);
+  if (!Array.isArray(wire.layers) || wire.layers.length < 1) throw new Error("A sprite needs a layer");
+  if (!Array.isArray(wire.colors) || wire.colors.length > MAX_COLORS || wire.colors.some((c) => !/^#[0-9a-f]{6}$/.test(c)))
+    throw new Error("A sprite's colours are written #rrggbb, 255 at most");
+  return {
+    w,
+    h,
+    colors: [...wire.colors],
+    layers: wire.layers.map((l) => ({ id: String(l.id), name: String(l.name), ...(l.hidden ? { hidden: true } : {}) })),
+    clips: (wire.clips ?? []).filter((c) => c.from >= 0 && c.to >= c.from && c.to < wire.frames.length).map((c) => ({ ...c })),
+    pivot: wire.pivot ?? { x: Math.floor(w / 2), y: h - 1 },
+    frames: wire.frames.map((f) => ({
+      id: String(f.id),
+      ms: Math.min(10000, Math.max(10, Number(f.ms) || 120)),
+      anchors: f.anchors ?? {},
+      cels: wire.layers.map((_, i) => {
+        const cel = unpackCel(f.cels[i] ?? "", w * h);
+        for (let p = 0; p < cel.length; p++) if (cel[p] > wire.colors.length) cel[p] = 0;
+        return cel;
+      }),
+    })),
+  };
+};
