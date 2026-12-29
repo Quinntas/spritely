@@ -81,7 +81,7 @@ const StatusBar = () => {
             <span class="place">{cursor() ? `${cursor()![0]}, ${cursor()![1]}` : "–"}</span>
             <span class="under"><Show when={cursor() && e()!.colorAt(...cursor()!)}>{(hex) => <><i style={{ background: hex() }} />{nameOf(hex())}</>}</Show></span>
             <Show when={chosen()}><span>Selected {chosen()}</span></Show>
-            <span class="wide-only">Frame {e()!.frame()} of {d().frames.length}{e()!.clip() ? `, ${e()!.clip()!.name}` : ""}</span>
+            <span class="wide-only">Frame {e()!.frame()} / {d().frames.length - 1}{e()!.clip() ? `, ${e()!.clip()!.name}` : ""}</span>
             <span class="muted">{e()!.saving() === "failed" ? "Not saved, trying again" : e()!.saving() === "waiting" ? "Saving…" : "Saved"}</span>
             <span class="spacer" />
             <IconButton icon="zoom" label="Fit (0)" onClick={() => stage.fit()} />

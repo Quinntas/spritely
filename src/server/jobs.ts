@@ -2,9 +2,11 @@
  * The drawing queue. A sheet is drawn clip by clip and saved after each step,
  * so a usage limit, a crash or a restart costs one step and not the sheet.
  */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { runChecks } from "../shared/checks.ts";
 import { blankFrame, cloneDoc, cloneFrame, compactColors, type DocWire, fromWire, isBlank, newDoc, shiftClips, type SpriteDoc, toWire, uid } from "../shared/doc.ts";
-import { modelLabel } from "../shared/models.ts";
+import { modelLabel, signature } from "../shared/models.ts";
 import { Painter, SIGNS } from "../shared/script.ts";
 import type { PlanClip } from "../shared/templates.ts";
 import { tweenFrames } from "../shared/tween.ts";
@@ -12,6 +14,8 @@ import type { Job, JobKind, JobParams, LiveState, ModelChoice } from "../shared/
 import { publish } from "./bus.ts";
 import { access, getCredential, listCredentials } from "./credentials.ts";
 import * as store from "./db.ts";
+import { canPaint, clearFolder, direct, folderOf, hasThread, partsOf, sweepFolders, writeWith } from "./forge.ts";
+import { deliveredAt, layOut, pictureBudget, problems, secondLook, takeIn } from "./forge-brief.ts";
 import { type Ask, LlmError, type Part, streamText } from "./llm.ts";
 import { Disconnected } from "./oauth.ts";
 import { buildParts, SYSTEM, type Task } from "./prompt.ts";
@@ -19,7 +23,7 @@ import { buildParts, SYSTEM, type Task } from "./prompt.ts";
 /** One request: which frames it draws, or looks at again. */
 interface Step { mode: Task["mode"]; editable: number[]; context: number[] }
 /** Where a job is; kept in the database between steps. */
-interface Work { doc: DocWire; steps: Step[]; next: number; notes: string[] }
+interface Work { doc: DocWire; steps: Step[]; next: number; notes: string[]; whole?: boolean }
 
 store.db.run("create table if not exists work (job_id text primary key references jobs(id) on delete cascade, body text not null)");
 const loadWork = (id: string): Work | undefined => {
@@ -29,6 +33,16 @@ const loadWork = (id: string): Work | undefined => {
 const saveWork = (id: string, work: Work) =>
   store.db.query("insert into work values (?,?) on conflict(job_id) do update set body = excluded.body").run(id, JSON.stringify(work));
 const dropWork = (id: string) => store.db.query("delete from work where job_id = ?").run(id);
+
+const isForge = (credentialId: string): boolean => listCredentials().some((c) => c.id === credentialId && c.provider === "forge");
+/** What the job and its take are signed with. */
+const labelOf = ({ credentialId, model }: ModelChoice): string => {
+  const c = getCredential(credentialId);
+  return signature(c.provider, c.models.find((m) => m.id === model)?.label ?? modelLabel(c.provider, model));
+};
+
+/** What a limit stops: the connection, or in Sprite Forge only the agent that reached it. */
+const laneOf = ({ credentialId, model }: ModelChoice): string => (isForge(credentialId) ? `${credentialId}/${partsOf(model).agent.id}` : credentialId);
 
 const PER_CONNECTION = 3;
 /** Frames one request draws at most; more in one answer gets sloppy. */
@@ -55,10 +69,9 @@ export interface NewJob { spriteId: string; kind: JobKind; params: JobParams; ch
 
 export const enqueue = (input: NewJob): Job => {
   const sprite = store.getMeta(input.spriteId);
-  const credential = getCredential(input.choice.credentialId);
   const job: Job = {
     id: uid(), projectId: sprite.projectId, spriteId: sprite.id, spriteName: sprite.name, kind: input.kind, params: input.params, choice: input.choice,
-    modelLabel: credential.models.find((m) => m.id === input.choice.model)?.label ?? modelLabel(credential.provider, input.choice.model),
+    modelLabel: labelOf(input.choice),
     status: "queued", createdAt: Date.now(),
   };
   put(job);
@@ -73,6 +86,7 @@ export const cancel = (id: string): Job => {
   put({ ...job, status: "cancelled", endedAt: Date.now(), error: undefined, retryAt: undefined });
   running.get(id)?.abort();
   dropWork(id);
+  if (!running.has(id)) clearFolder(id);
   pump();
   return store.getJob(id);
 };
@@ -83,19 +97,16 @@ export const retry = (ids: readonly string[], choice?: ModelChoice): void => {
     const old = store.getJob(id);
     if (old.status === "running" || old.status === "done") continue;
     const next = choice ?? old.choice;
-    const credential = getCredential(next.credentialId);
-    paused.delete(next.credentialId);
-    put({
-      ...old, choice: next, status: "queued", error: undefined, retryAt: undefined, endedAt: undefined,
-      modelLabel: credential.models.find((m) => m.id === next.model)?.label ?? modelLabel(credential.provider, next.model),
-    });
+    const label = labelOf(next);
+    paused.delete(laneOf(next));
+    put({ ...old, choice: next, status: "queued", error: undefined, retryAt: undefined, endedAt: undefined, modelLabel: label });
   }
   pump();
 };
 
 /** Something about a connection changed: try it again. */
 export const wake = (credentialId: string): void => {
-  paused.delete(credentialId);
+  for (const lane of [...paused.keys()]) if (lane === credentialId || lane.startsWith(`${credentialId}/`)) paused.delete(lane);
   for (const job of jobs.values())
     if (job.choice.credentialId === credentialId && job.status === "waiting") put({ ...job, status: "queued", error: undefined, retryAt: undefined });
   pump();
@@ -107,6 +118,7 @@ export const forgetSprite = (spriteId: string): void => {
 
 export const resume = (): void => {
   for (const job of store.unfinishedJobs()) put({ ...job, status: "queued", retryAt: undefined, error: undefined });
+  sweepFolders(new Set(jobs.keys()));
   pump();
 };
 
@@ -116,19 +128,20 @@ const pump = (): void => {
   let nextWake = Number.POSITIVE_INFINITY;
   const busy = new Map<string, number>();
   for (const id of running.keys()) {
-    const c = jobs.get(id)?.choice.credentialId;
+    const choice = jobs.get(id)?.choice;
+    const c = choice && laneOf(choice);
     if (c) busy.set(c, (busy.get(c) ?? 0) + 1);
   }
   const ready = [...jobs.values()].filter((j) => !running.has(j.id)).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   for (const job of ready) {
-    const id = job.choice.credentialId;
+    const id = laneOf(job.choice);
     const stop = paused.get(id);
     if (stop && (stop.until === undefined || stop.until > now)) {
       if (stop.until) nextWake = Math.min(nextWake, stop.until);
       if (job.status !== "waiting" || job.retryAt !== stop.until) put({ ...job, status: "waiting", error: stop.reason, retryAt: stop.until });
       continue;
     }
-    const credential = listCredentials().find((c) => c.id === id);
+    const credential = listCredentials().find((c) => c.id === job.choice.credentialId);
     if (!credential) {
       if (job.status !== "waiting") put({ ...job, status: "waiting", error: "This model connection was removed. Pick another model.", retryAt: undefined });
       continue;
@@ -145,12 +158,12 @@ const pump = (): void => {
   if (Number.isFinite(nextWake)) timer = setTimeout(pump, Math.max(200, nextWake - now));
 };
 
-const pause = (credentialId: string, reason: string, wait?: number | "forever"): void => {
+const pause = (lane: string, reason: string, wait?: number | "forever"): void => {
   /* jobs that were already under way hit the same limit; that is one event */
-  if ((paused.get(credentialId)?.until ?? 0) > Date.now()) return;
-  const tries = (paused.get(credentialId)?.tries ?? 0) + 1;
+  if ((paused.get(lane)?.until ?? 0) > Date.now()) return;
+  const tries = (paused.get(lane)?.tries ?? 0) + 1;
   const delay = wait === "forever" ? undefined : (wait ?? Math.min(30 * 60_000, 60_000 * 2 ** (tries - 1)));
-  paused.set(credentialId, { reason, tries, ...(delay === undefined ? {} : { until: Date.now() + delay }) });
+  paused.set(lane, { reason, tries, ...(delay === undefined ? {} : { until: Date.now() + delay }) });
 };
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -160,11 +173,16 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
 
 const range = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
 
-/** Lays out the canvas, and splits the work into requests. */
-export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams): { doc: SpriteDoc; steps: Step[] } => {
+/** Lays out the canvas, and splits the work into requests. `whole` keeps it in one: Sprite Forge paints clips together. */
+export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams, whole = false): { doc: SpriteDoc; steps: Step[] } => {
   let doc = cloneDoc(current);
   const steps: Step[] = [];
   const split = (mode: Step["mode"], frames: number[], context: number[]) => {
+    if (whole) {
+      if (mode !== "review" && steps.length) steps[0].editable.push(...frames);
+      else steps.push({ mode, editable: [...frames], context });
+      return;
+    }
     for (let i = 0; i < frames.length; i += FRAMES_PER_STEP) steps.push({ mode, editable: frames.slice(i, i + FRAMES_PER_STEP), context: [...context, ...(i ? [frames[i - 1]] : [])] });
   };
   let changed: number[] = [];
@@ -245,16 +263,18 @@ const run = async (job: Job): Promise<void> => {
   put({ ...job, status: "running", startedAt: job.startedAt ?? Date.now(), error: undefined, retryAt: undefined });
   try {
     let work = loadWork(job.id);
-    if (!work) {
-      const { doc, steps } = plan(startDoc(job), job.kind, job.params);
-      work = { doc: toWire(doc), steps, next: 0, notes: [] };
+    const whole = isForge(job.choice.credentialId) && (await canPaint(job.choice));
+    /* nothing is drawn yet and the other kind of model goes on: it wants the work cut its own way */
+    if (!work || (work.next === 0 && !!work.whole !== whole)) {
+      const { doc, steps } = plan(startDoc(job), job.kind, job.params, whole);
+      work = { doc: toWire(doc), steps, next: 0, notes: [], ...(whole ? { whole } : {}) };
       saveWork(job.id, work);
     }
     while (work.next < work.steps.length) {
       const step = work.steps[work.next];
       let result: { doc: SpriteDoc; notes: string[] };
       try {
-        result = await perform(job, work, step, signal);
+        result = await (whole ? forge : perform)(job, work, step, signal);
       } catch (error) {
         /* a drawing that is finished is worth keeping even when the second look failed for good */
         if (signal.aborted || step.mode !== "review" || !(error instanceof LlmError) || error.kind === "limit" || error.kind === "auth") throw error;
@@ -265,7 +285,7 @@ const run = async (job: Job): Promise<void> => {
       }
       work = { ...work, doc: toWire(result.doc), next: work.next + 1, notes: [...work.notes, ...result.notes] };
       saveWork(job.id, work);
-      paused.delete(job.choice.credentialId);
+      paused.delete(laneOf(job.choice));
     }
     finish(job, work);
   } catch (error) {
@@ -273,10 +293,10 @@ const run = async (job: Job): Promise<void> => {
     const message = error instanceof Error ? error.message : String(error);
     const current = jobs.get(job.id) ?? job;
     if (error instanceof LlmError && error.kind === "limit") {
-      pause(job.choice.credentialId, message, error.retryAfterMs);
-      put({ ...current, status: "waiting", error: message, retryAt: paused.get(job.choice.credentialId)?.until });
+      pause(laneOf(job.choice), message, error.retryAfterMs);
+      put({ ...current, status: "waiting", error: message, retryAt: paused.get(laneOf(job.choice))?.until });
     } else if (error instanceof Disconnected || (error instanceof LlmError && error.kind === "auth")) {
-      pause(job.choice.credentialId, message, "forever");
+      pause(laneOf(job.choice), message, "forever");
       put({ ...current, status: "waiting", error: message, retryAt: undefined });
     } else {
       put({ ...current, status: "failed", error: message, endedAt: Date.now() });
@@ -284,6 +304,7 @@ const run = async (job: Job): Promise<void> => {
   } finally {
     running.delete(job.id);
     live.delete(job.id);
+    if (!loadWork(job.id)) clearFolder(job.id);
     pump();
   }
 };
@@ -364,9 +385,8 @@ const perform = async (job: Job, work: Work, step: Step, signal: AbortSignal): P
       sentAt = performance.now();
     };
     try {
-      const connection = await access(credentialId);
       const ask: Ask = { model, ...(effort ? { effort } : {}), system: SYSTEM, parts: blind.has(sight) ? withoutPictures(parts) : parts, signal };
-      for await (const text of streamText(connection, ask)) {
+      for await (const text of isForge(credentialId) ? writeWith(job.id, job.choice, ask) : streamText(await access(credentialId), ask)) {
         signal.throwIfAborted();
         painter.feed(text);
         pending += text;
@@ -395,6 +415,56 @@ const perform = async (job: Job, work: Work, step: Step, signal: AbortSignal): P
       await sleep(error instanceof LlmError && error.retryAfterMs ? Math.min(error.retryAfterMs, 60_000) : RETRY_MS * 3 ** (attempt - 1), signal);
     }
   }
+};
+
+/** One drawing by Sprite Forge. Its folder stays until the job is over, so an interrupted one goes on where it was. */
+const forge = async (job: Job, work: Work, step: Step, signal: AbortSignal): Promise<{ doc: SpriteDoc; notes: string[] }> => {
+  const doc = fromWire(work.doc);
+  const task = taskFor(job, doc, step);
+  const review = step.mode === "review";
+  const dir = folderOf(job.id);
+  /* it has looked at its own work all along; a second look is for what the program measured, and it hears each thing once */
+  const askedFile = join(dir, "asked.json");
+  const asked: string[] = existsSync(askedFile) ? JSON.parse(readFileSync(askedFile, "utf8")) : [];
+  const at = join(dir, "step.txt");
+  const here = existsSync(at) ? readFileSync(at, "utf8") : "";
+  const interrupted = here === String(work.next);
+  const found = review ? problems(task).filter((f) => interrupted || !asked.includes(f.text)) : [];
+  if (review && !found.length) return { doc, notes: [] };
+  const state: LiveState = { base: toWire(doc), text: "", editable: step.editable, grow: false, phase: "Getting ready" };
+  live.set(job.id, state);
+  const show = () => publish({ type: "live-reset", jobId: job.id });
+  show();
+  /* the one who drew it is asked again; anybody else starts from the drawing as it is */
+  const begun = review && hasThread(job.id, job.choice) ? deliveredAt(dir) : 0;
+  let seen = begun;
+  let prompt = "";
+  if (!interrupted && !(review && begun)) {
+    prompt = layOut(dir, task, "{guide}");
+    writeFileSync(join(dir, "prompt.txt"), prompt);
+    seen = 0;
+  } else prompt = readFileSync(join(dir, "prompt.txt"), "utf8");
+  writeFileSync(at, String(work.next));
+  if (review) writeFileSync(askedFile, JSON.stringify([...asked, ...found.map((f) => f.text)]));
+  const send = (followUp?: string) => direct({
+    jobId: job.id, choice: job.choice, signal, followUp,
+    prompt: (guide) => prompt.replace("{guide}", () => guide.replaceAll("{pictures}", String(pictureBudget(task)))),
+    say: (phase) => { if (state.phase !== phase) { state.phase = phase; show(); } },
+    worked: () => {
+      const now = deliveredAt(dir);
+      if (now <= seen) return;
+      /* half written, or not right yet: the next one may be */
+      try { state.base = toWire(takeIn(dir, doc, step.editable)); seen = now; show(); } catch { /* wait */ }
+    },
+  });
+  let said = await send(interrupted ? "You were interrupted. Look at what is there and go on; deliver when it is done." : review ? secondLook(found, task) : undefined);
+  /* the agent may go on when whoever paints for it has nothing left; that passes, so it is no failure */
+  const spent = () => { if (!deliveredAt(dir) && /usage limit|rate.?limit|quota/i.test(said)) throw new LlmError("limit", `Nobody can paint right now: “${said.slice(0, 200)}”`); };
+  spent();
+  if (!review && !deliveredAt(dir)) said = await send("Nothing was delivered: out/ has no result. Finish what is missing and run the delivery now; say why if it can't be done.");
+  spent();
+  if (!deliveredAt(dir)) throw new LlmError("other", said ? `Nothing was delivered: “${said.slice(0, 200)}”` : "Sprite Forge delivered nothing.");
+  return { doc: takeIn(dir, doc, step.editable), notes: said ? [said.replace(/\s+/g, " ").slice(0, 500)] : [] };
 };
 
 const RETRY_MS = Number(process.env.SPRITELY_RETRY_MS ?? 4000);

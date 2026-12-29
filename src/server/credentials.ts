@@ -61,6 +61,7 @@ export const access = async (id: string, force = false): Promise<Access> => {
   const r = row(id);
   const provider = r.provider as ProviderId;
   const url = String(r.base_url || DEFAULT_URLS[provider] || "").replace(/\/+$/, "");
+  if (provider === "forge") throw new Error("Sprite Forge has no address of its own");
   if (!url) throw new Error("This connection has no address. Add one under Models.");
   const secret = r.secret ? open(r.secret) : undefined;
   if (provider !== "chatgpt") return { id, provider, url, ...(secret ? { token: secret } : {}) };

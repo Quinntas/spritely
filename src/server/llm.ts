@@ -24,6 +24,21 @@ export class LlmError extends Error {
 
 const base64 = (png: Uint8Array) => Buffer.from(png).toString("base64");
 
+const UNITS: Record<string, number> = { day: 86_400_000, hour: 3_600_000, minute: 60_000, second: 1000 };
+/** "Try again in 2 hours 5 minutes", or "at 3:45 PM". */
+export const waitFrom = (text: string, now = new Date()): number | undefined => {
+  const after = /(?:again|resets?)\s+(?:in|at)\s+(.{1,60})/i.exec(text);
+  if (!after) return undefined;
+  const parts = [...after[1].matchAll(/(\d+)\s*(day|hour|minute|second)/gi)];
+  if (parts.length) return parts.reduce((n, [, count, unit]) => n + Number(count) * UNITS[unit.toLowerCase()], 0);
+  const clock = /^(\d{1,2}):(\d{2})\s*(AM|PM)?/i.exec(after[1]);
+  if (!clock) return undefined;
+  const at = new Date(now);
+  at.setHours((Number(clock[1]) % (clock[3] ? 12 : 24)) + (/pm/i.test(clock[3] ?? "") ? 12 : 0), Number(clock[2]), 0, 0);
+  if (at <= now) at.setDate(at.getDate() + 1);
+  return at.getTime() - now.getTime();
+};
+
 /** Seconds, or a date. */
 export const retryAfter = (value: string | null | undefined): number | undefined => {
   if (!value) return undefined;

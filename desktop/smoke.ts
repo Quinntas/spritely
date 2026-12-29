@@ -32,6 +32,7 @@ try {
   check(`shows the page (${base})`, base.startsWith("http://127.0.0.1:"));
   check("keeps its data under the user's own folder", existsSync(join(home, "data", "spritely.db")));
   check("the page has the bridge and nothing of Node", await first.page.evaluate(() => "spritelyDesktop" in window && !("require" in window) && !("process" in window)));
+  check("brings Sprite Forge along", await first.page.evaluate(async () => !(await (await fetch("/api/forge")).json()).off));
   const id = await first.page.evaluate(async () => {
     const post = async (path: string, body: object) => (await fetch(`/api${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
     const { projects } = await (await fetch("/api/state")).json();

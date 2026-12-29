@@ -135,7 +135,7 @@ const Writer = (props: { draft: Draft }) => {
 const ModelChoiceDialog = (props: { onClose: () => void }) => (
   <Dialog title="Model" onClose={props.onClose} footer={<button type="button" class="primary" onClick={() => props.onClose()}>Done</button>}><ModelPicker choices={choices()} onChange={setChoices} /></Dialog>
 );
-export const modelName = () => { const [c, ...more] = choices(); const credential = c && state.credentials.find((x) => x.id === c.credentialId); return credential ? `${nameOfModel(credential, c.model)}${more.length ? ` +${more.length}` : ""}` : "No model"; };
+export const modelName = () => { const [c, ...more] = choices(); const credential = c && state.credentials.find((x) => x.id === c.credentialId); return credential ? `${credential.provider === "forge" ? credential.label : nameOfModel(credential, c.model)}${more.length ? ` +${more.length}` : ""}` : "No model"; };
 export const chooseModel = () => { if (state.credentials.length) show((close) => <ModelChoiceDialog onClose={close} />); else location.hash = "#/models"; };
 
 export const Marking = () => {

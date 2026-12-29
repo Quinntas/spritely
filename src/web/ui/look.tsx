@@ -119,7 +119,7 @@ export const Look = () => {
               <span class="field-label">Standing remarks</span>
               <ul class="rules">
                 <For each={p().rules} keyed={false}>
-                  {(r, i) => <li><input aria-label={`Remark ${i + 1}`} value={r()} onChange={(e) => void save({ rules: p().rules.map((x, n) => (n === i ? e.currentTarget.value : x)) })} /><IconButton icon="close" label="Remove remark" onClick={() => void save({ rules: p().rules.filter((_, n) => n !== i) })} /></li>}
+                  {(r, i) => <li><textarea class="fit" rows={1} aria-label={`Remark ${i + 1}`} value={r()} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} onChange={(e) => void save({ rules: p().rules.map((x, n) => (n === i ? e.currentTarget.value : x)) })} /><IconButton icon="close" label="Remove remark" onClick={() => void save({ rules: p().rules.filter((_, n) => n !== i) })} /></li>}
                 </For>
               </ul>
               <form class="row" onSubmit={(e) => { e.preventDefault(); if (rule().trim()) void save({ rules: [...p().rules, rule()] }).then(() => setRule("")); }}>

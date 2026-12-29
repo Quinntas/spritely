@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { Job, ModelChoice } from "../../shared/types.ts";
 import { post } from "../api.ts";
-import { activeJobs, attempt, byId, defaultChoice, jobs, setState, state } from "../state.ts";
+import { activeJobs, attempt, byId, defaultChoice, jobs, liveOf, setState, state } from "../state.ts";
 import { Thumb } from "./library.tsx";
 import { Dialog, ModelPicker, plural } from "./parts.tsx";
 
@@ -34,6 +34,7 @@ const Row = (props: { job: Job; onSwitch: () => void }) => {
       <div class="job-main">
         <span><a href={`#/s/${props.job.spriteId}`}>{props.job.spriteName}</a> <span class="muted">{KINDS[props.job.kind]}, {props.job.modelLabel}</span></span>
         <span class={["job-state", props.job.status]}>{about(props.job)}</span>
+        <Show when={props.job.status === "running" && liveOf(props.job.id)?.phase}>{(phase) => <span class="job-phase">{phase()}</span>}</Show>
         <Show when={props.job.error}><span class="job-error">{props.job.error}</span></Show>
       </div>
       <div class="row">

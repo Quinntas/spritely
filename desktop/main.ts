@@ -49,7 +49,7 @@ const freePort = async (): Promise<number> => {
 const startServer = async (): Promise<void> => {
   const data = dataDir();
   mkdirSync(data, { recursive: true });
-  const env = { ...process.env, PORT: String(await freePort()), SPRITELY_DATA: data, SPRITELY_DESKTOP: "1", SPRITELY_DIST: packed ? join(process.resourcesPath, "dist") : join(root, "dist") };
+  const env = { ...process.env, PORT: String(await freePort()), SPRITELY_DATA: data, SPRITELY_DESKTOP: "1", SPRITELY_DIST: packed ? join(process.resourcesPath, "dist") : join(root, "dist"), SPRITELY_FORGE: packed ? join(process.resourcesPath, "forge") : join(root, "forge") };
   const [command, args] = packed ? [join(process.resourcesPath, "server", process.platform === "win32" ? "spritely-server.exe" : "spritely-server"), []] : ["bun", [join(root, "src/server/main.ts")]];
   /* the server stops when its input closes, so it never outlives this program */
   const child = spawn(command, args, { env, cwd: data, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });

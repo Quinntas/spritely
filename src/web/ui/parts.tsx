@@ -81,6 +81,9 @@ export const Toasts = () => (
   </div>
 );
 
+/** What to expect of Sprite Forge, wherever one chooses it. */
+export const FORGE_TIMES = "Counts towards the limits of the agent you choose. An item takes 2 to 6 minutes, a person who walks 6 or more.";
+
 /** One or several models with their thinking level. */
 export const ModelPicker = (props: { choices: readonly ModelChoice[]; onChange: (choices: ModelChoice[]) => void; single?: boolean }) => {
   const update = (at: number, change: Partial<ModelChoice>) => props.onChange(props.choices.map((c, i) => (i === at ? { ...c, ...change } : c)));
@@ -91,7 +94,7 @@ export const ModelPicker = (props: { choices: readonly ModelChoice[]; onChange: 
     props.onChange([...props.choices, { credentialId: last.credentialId, model: other?.id ?? last.model }]);
   };
   return (
-    <Show when={state.credentials.length} fallback={<p class="callout">No model is connected yet. <a href="#/models">Connect one</a> with a key or a subscription.</p>}>
+    <Show when={state.credentials.length} fallback={<p class="callout">No model is connected yet. <a href="#/models">Connect one</a>.</p>}>
       <div class="models-picked">
         <For each={props.choices} keyed={false}>
           {(choice, at) => {
@@ -131,6 +134,7 @@ export const ModelPicker = (props: { choices: readonly ModelChoice[]; onChange: 
             );
           }}
         </For>
+        <Show when={props.choices.some((c) => state.credentials.find((x) => x.id === c.credentialId)?.provider === "forge")}><span class="hint">{FORGE_TIMES}</span></Show>
         <Show when={!props.single && props.choices.length < 6}><button type="button" class="link" onClick={add}>Compare with another model</button></Show>
       </div>
     </Show>

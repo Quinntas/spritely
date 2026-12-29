@@ -217,13 +217,20 @@ export const defaultChoice = (): ModelChoice | undefined => {
   const c = state.credentials.find((x) => x.isDefault) ?? state.credentials[0];
   return c ? { credentialId: c.id, model: c.model, ...(c.effort ? { effort: c.effort } : {}) } : undefined;
 };
-const readChoices = (): ModelChoice[] => { try { return JSON.parse(localStorage.getItem("choices") ?? "[]"); } catch { return []; } };
-const [picked, setPicked] = createSignal<ModelChoice[]>(readChoices());
-/** The models every request goes to: those used last, as long as they are connected. */
+interface Picked { list: ModelChoice[]; /** The default connection at that time. */ beside?: string }
+const readChoices = (): Picked => {
+  try { const kept = JSON.parse(localStorage.getItem("choices") ?? "[]"); return Array.isArray(kept) ? { list: kept } : kept; } catch { return { list: [] }; }
+};
+const [picked, setPicked] = createSignal<Picked>(readChoices());
+/** The models every request goes to: those used last, as long as they are connected and no other default was made since. */
 export const choices = createRoot(() => createMemo((): ModelChoice[] => {
-  const there = picked().filter((c) => state.credentials.some((x) => x.id === c.credentialId));
+  const there = picked().beside === defaultChoice()?.credentialId ? picked().list.filter((c) => state.credentials.some((x) => x.id === c.credentialId)) : [];
   if (there.length) return there;
   const first = defaultChoice();
   return first ? [first] : [];
 }));
-export const setChoices = (list: ModelChoice[]): void => { setPicked(list); localStorage.setItem("choices", JSON.stringify(list)); };
+export const setChoices = (list: ModelChoice[]): void => {
+  const next: Picked = { list, beside: defaultChoice()?.credentialId };
+  setPicked(next);
+  localStorage.setItem("choices", JSON.stringify(next));
+};

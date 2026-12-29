@@ -77,8 +77,7 @@ export const Editor = (props: { session: Session }) => {
     <Show when={!e.failed()} fallback={<main class="page empty"><p>{e.failed()}</p><a href="#/">Back to all sprites</a></main>}>
       <main class={["workspace", { "no-colors": !ui.colors, "no-dock": !ui.dock, "no-time": !ui.timeline }]}>
         <div class="context" role="toolbar" aria-label="Tool options">
-          <ToolOptions session={s} />
-          <span class="spacer" />
+          <div class="context-tool"><ToolOptions session={s} /></div>
           <Show when={e.meta()?.kind === "tile"}><label class="check"><input type="checkbox" checked={ui.repeat} onChange={() => toggle("repeat")} /><span>Repeat</span></label></Show>
           <button type="button" class="flat" onClick={() => detailsDialog(s)} disabled={!e.doc() || !!e.peek()} title="Name, size and ground line (Ctrl+P)">{e.shown()?.w ?? 0}×{e.shown()?.h ?? 0}</button>
           <button type="button" class={["approve", { on: e.meta()?.status === "approved" }]} aria-pressed={e.meta()?.status === "approved" ? "true" : "false"} title="Mark it as good" onClick={() => meta({ status: e.meta()?.status === "approved" ? "draft" : "approved" })}><Icon name="check" /><span>{e.meta()?.status === "approved" ? "Approved" : "Approve"}</span></button>

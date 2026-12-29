@@ -86,7 +86,7 @@ export const Timeline = (props: { session: Session }) => {
                 <button type="button" class={["clip", { on: e.clip() === c() }]} style={{ "grid-column": `${c().from + 1} / ${c().to + 2}` }} title={`${c().name}, frames ${c().from}–${c().to}. Double click to change it.`}
                   onClick={() => e.setFrame(c().from)} onDblClick={() => !locked() && tagDialog(s, c())} onContextMenu={(ev) => menuAt(ev, [
                     { label: "Choose its frames", run: () => e.setRange(c().from, c().to) }, { label: "Change…", run: () => tagDialog(s, c()), off: locked() }, { label: "Remove tag", run: () => e.setClip(c(), undefined), off: locked() },
-                  ])}><span>{c().name}{c().loop === "once" ? " ·once" : c().loop === "pingpong" ? " ·to and fro" : ""}</span></button>
+                  ])}><span>{c().name}</span><Show when={c().loop !== "loop"}><small>{c().loop === "once" ? "once" : "to and fro"}</small></Show></button>
               )}
             </For>
           </div>

@@ -79,7 +79,12 @@ export const AskPanel = (props: { session: Session }) => {
             </select>
             <button type="button" disabled={!clip().frames.length || !choices().length} onClick={() => void ask.send("animate", { clips: [clip()], frames: [ask.take() ? 0 : e.frame()], instructions: wish() })}>Add</button>
           </div>
-          <Show when={idea() === "own"} fallback={<p class="muted small">Starts from frame {e.frame()}. {clip().frames.join("; ")}.</p>}>
+          <Show when={idea() === "own"} fallback={
+            <details class="small">
+              <summary>Starts from frame {ask.take() ? 0 : e.frame()}. What each frame shows</summary>
+              <ol class="shows">{<For each={clip().frames}>{(f) => <li>{f}</li>}</For>}</ol>
+            </details>
+          }>
             <Field label="Name"><input value={ownName()} placeholder="wave" onInput={(ev) => setOwnName(ev.currentTarget.value)} /></Field>
             <Field label="Frames" hint="One line says what one frame shows"><textarea rows={4} placeholder={"hand at the hip\nhand halfway up\nhand beside the head\nhand tilted out"} value={own()} onInput={(ev) => setOwn(ev.currentTarget.value)} /></Field>
           </Show>

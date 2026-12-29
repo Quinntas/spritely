@@ -5,10 +5,11 @@ import { type DocWire, fromWire, MAX_SIDE, newDoc } from "../shared/doc.ts";
 import { PROVIDERS, type ProviderId } from "../shared/models.ts";
 import { normalizeHex, parsePalette, type Ramp } from "../shared/palette.ts";
 import { readRemarks } from "../shared/remarks.ts";
-import { DEFAULT_EXPORT, type ExportOptions, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
+import { type Credential, DEFAULT_EXPORT, type ExportOptions, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
 import { publish, subscribe } from "./bus.ts";
 import * as credentials from "./credentials.ts";
 import * as store from "./db.ts";
+import { forgeModels, forgeStatus, whatIsMissing } from "./forge.ts";
 import { buildExport, fileName, writeFiles, zip } from "./export.ts";
 import * as jobs from "./jobs.ts";
 import { readModels } from "./llm.ts";
@@ -252,14 +253,44 @@ on("GET /references/:id/png", ({ params: [id] }) =>
 
 const changed = () => publish({ type: "credentials" });
 const refreshModels = async (id: string) => {
-  const models = await readModels(await credentials.access(id));
+  const models = credentials.getCredential(id).provider === "forge" ? (await forgeStatus(), forgeModels()) : await readModels(await credentials.access(id));
   const now = credentials.getCredential(id);
   const keep = !now.model && models[0] ? { model: models[0].id } : {};
   const saved = credentials.patchCredential(id, { models, ...keep });
   changed();
   return saved;
 };
+const connectForge = async (): Promise<Credential> => {
+  const old = credentials.listCredentials().find((c) => c.provider === "forge");
+  const models = forgeModels();
+  const saved = old ?? credentials.createCredential({ provider: "forge", model: models[0].id });
+  store.setSetting("forge", "offered");
+  credentials.patchCredential(saved.id, { models, isDefault: true });
+  changed();
+  jobs.wake(saved.id);
+  return credentials.getCredential(saved.id);
+};
+/**
+ * Sprite Forge is what draws unless the person says otherwise. It is connected by itself once, as soon as an agent it can
+ * work with is there; when they disconnect it, it stays so. An agent that is billed by use is never chosen for them.
+ */
+const offerForge = async () => {
+  const status = await forgeStatus();
+  const mine = credentials.listCredentials().find((c) => c.provider === "forge");
+  if (mine) {
+    /* an agent was installed, or signed in or out, since */
+    const models = forgeModels();
+    if (status.ready && JSON.stringify(models) !== JSON.stringify(mine.models)) { credentials.patchCredential(mine.id, { models }); changed(); }
+  } else if (status.plan && !store.getSetting("forge")) await connectForge();
+  return status;
+};
+on("GET /forge", offerForge);
 on("POST /credentials", async ({ body }) => {
+  if (body.provider === "forge") {
+    const missing = whatIsMissing(await forgeStatus());
+    if (missing) throw new Bad(missing);
+    return connectForge();
+  }
   if (!PROVIDERS.includes(body.provider) || body.provider === "chatgpt") throw new Bad("Unknown provider");
   const provider = body.provider as ProviderId;
   const secret = str(body.secret, 500).trim();
@@ -403,6 +434,7 @@ export const server = Bun.serve({
 });
 
 jobs.resume();
+void offerForge().catch((error) => console.error("Sprite Forge:", error));
 console.log(`Spritely is ready at http://127.0.0.1:${server.port}`);
 
 /* the desktop app holds the other end of the input; when that is gone, so is the app */

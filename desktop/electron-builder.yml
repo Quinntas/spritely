@@ -6,6 +6,7 @@ files: [build/app/**, package.json]
 extraResources:
   - { from: "build/server/${os}-${arch}", to: server }
   - { from: ../dist, to: dist }
+  - { from: ../forge, to: forge }
 electronLanguages: [en-US, en]
 npmRebuild: false
 # the older default needs FUSE 2, which new Linux systems no longer have

@@ -76,7 +76,7 @@ export const DrawDialog = (props: { onClose: () => void }) => {
       footer={<>
         <button type="button" disabled={!things().length || busy()} onClick={() => submit(false)}>Create empty</button>
         <button type="button" class="primary" disabled={!things().length || !choices().length || busy()} onClick={() => submit(true)}>
-          {things().length ? `Start ${plural(drawings(), "drawing")}` : "Start drawing"}
+          {drawings() ? `Start ${plural(drawings(), "drawing")}` : "Start drawing"}
         </button>
       </>}
     >
@@ -117,7 +117,7 @@ export const DrawDialog = (props: { onClose: () => void }) => {
           <div class="field"><span class="field-label">Model</span><ModelPicker choices={choices()} onChange={setChoices} /></div>
           <div class="pair">
             <Field label="Variants of each"><NumberInput min={1} max={8} value={variants()} onChange={setVariants} /></Field>
-            <Field label="Second looks" hint="The model checks its drawing and fixes it"><NumberInput min={0} max={4} value={passes()} onChange={setPasses} /></Field>
+            <Field label="Second looks" hint="It checks the result and corrects it"><NumberInput min={0} max={4} value={passes()} onChange={setPasses} /></Field>
           </div>
         </div>
       </div>
