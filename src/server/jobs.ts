@@ -16,7 +16,7 @@ import { access, getCredential, listCredentials } from "./credentials.ts";
 import * as store from "./db.ts";
 import { canPaint, clearFolder, direct, folderOf, hasThread, partsOf, sweepFolders, writeWith } from "./forge.ts";
 import { deliveredAt, layOut, pictureBudget, problems, secondLook, takeIn } from "./forge-brief.ts";
-import { type Ask, LlmError, type Part, streamText } from "./llm.ts";
+import { type Ask, LlmError, type Part, streamText, waitFrom } from "./llm.ts";
 import { Disconnected } from "./oauth.ts";
 import { buildParts, SYSTEM, type Task } from "./prompt.ts";
 
@@ -459,7 +459,7 @@ const forge = async (job: Job, work: Work, step: Step, signal: AbortSignal): Pro
   });
   let said = await send(interrupted ? "You were interrupted. Look at what is there and go on; deliver when it is done." : review ? secondLook(found, task) : undefined);
   /* the agent may go on when whoever paints for it has nothing left; that passes, so it is no failure */
-  const spent = () => { if (!deliveredAt(dir) && /usage limit|rate.?limit|quota/i.test(said)) throw new LlmError("limit", `Nobody can paint right now: “${said.slice(0, 200)}”`); };
+  const spent = () => { if (!deliveredAt(dir) && /usage limit|rate.?limit|quota|exhausted/i.test(said)) throw new LlmError("limit", `Nobody can paint right now: “${said.slice(-300)}”`, waitFrom(said)); };
   spent();
   if (!review && !deliveredAt(dir)) said = await send("Nothing was delivered: out/ has no result. Finish what is missing and run the delivery now; say why if it can't be done.");
   spent();

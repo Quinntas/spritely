@@ -165,7 +165,9 @@ test("a limit stops one agent and not the others", async () => {
 test("waits when whoever paints for it has nothing left", async () => {
   mode("painter-spent");
   const { job } = await make("Weaver", 0, "claude/claude-opus-5-6");
-  expect((await until(job.id, "waiting", "failed")).error).toContain("Nobody can paint right now");
+  const waiting = await until(job.id, "waiting", "failed");
+  expect(waiting.error).toContain("Nobody can paint right now");
+  expect(Math.round((waiting.retryAt! - Date.now()) / 3_600_000)).toBe(3);
   expect(calls()).toHaveLength(1);
   mode("");
   await api("POST", "/jobs/retry", { ids: [job.id] });
@@ -240,5 +242,7 @@ test("knows how long a limit lasts", () => {
   expect(waitFrom("Usage limit reached. Try again in 2 hours 5 minutes.")).toBe(7_500_000);
   expect(waitFrom("try again at 3:45 PM.", new Date(2026, 0, 1, 14, 45))).toBe(3_600_000);
   expect(waitFrom("try again at 12:10 AM", new Date(2026, 0, 1, 23, 10))).toBe(3_600_000);
+  expect(waitFrom("Your quota will reset after 4h32m50s.")).toBe(16_370_000);
+  expect(waitFrom("exhausted quota (HTTP 429, resetting in about 4 hours and 33 minutes)")).toBe(16_380_000);
   expect(waitFrom("You are out of credits")).toBeUndefined();
 });

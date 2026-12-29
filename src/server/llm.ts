@@ -24,13 +24,13 @@ export class LlmError extends Error {
 
 const base64 = (png: Uint8Array) => Buffer.from(png).toString("base64");
 
-const UNITS: Record<string, number> = { day: 86_400_000, hour: 3_600_000, minute: 60_000, second: 1000 };
+const UNITS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 /** "Try again in 2 hours 5 minutes", or "at 3:45 PM". */
 export const waitFrom = (text: string, now = new Date()): number | undefined => {
-  const after = /(?:again|resets?)\s+(?:in|at)\s+(.{1,60})/i.exec(text);
+  const after = /(?:again|reset(?:s|ting)?)\s+(?:in|at|after)\s+(.{1,60})/i.exec(text);
   if (!after) return undefined;
-  const parts = [...after[1].matchAll(/(\d+)\s*(day|hour|minute|second)/gi)];
-  if (parts.length) return parts.reduce((n, [, count, unit]) => n + Number(count) * UNITS[unit.toLowerCase()], 0);
+  const parts = [...after[1].matchAll(/(\d+)\s*(d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])/gi)];
+  if (parts.length) return parts.reduce((n, [, count, unit]) => n + Number(count) * UNITS[unit[0].toLowerCase()], 0);
   const clock = /^(\d{1,2}):(\d{2})\s*(AM|PM)?/i.exec(after[1]);
   if (!clock) return undefined;
   const at = new Date(now);

@@ -87,8 +87,8 @@ This is how Spritely draws unless you choose otherwise. An agent plans the sprit
 | [Claude Code](https://claude.com/product/claude-code) | yes | has no image model: Codex paints for it, or Antigravity; with neither it writes the pixels itself |
 
 - **Needed**: an agent that is signed in, and [Python](https://www.python.org/downloads/) 3.10 or later for painting. The painting tools (numpy, Pillow, scipy) are installed once, into the data folder. **Model → Connected models** shows what is there and what is missing.
-- **Time**: an item or a tile takes two to six minutes, a person with several animations more. Claude Code writing pixels takes under a minute.
-- **Your plan**: painting uses up the agent's own allowance quickly. On ChatGPT Plus, one walking person took very roughly a tenth of the five-hour allowance. Antigravity has a small allowance for pictures alone. When a limit is reached the drawing waits and goes on by itself, and the other agents keep working.
+- **Time**: with Codex an item or a tile takes two to six minutes, a person with several animations longer. Antigravity can take a quarter of an hour. Claude Code writing pixels takes under a minute.
+- **Your plan**: painting uses up the agent's own allowance quickly. On ChatGPT Plus, one walking person took very roughly a tenth of the five-hour allowance. Antigravity counts pictures separately: on Google AI Pro they were used up after about five, enough for two items, and came back hours later. When a limit is reached the drawing waits and goes on by itself, and the other agents keep working.
 - **Your sign-in stays with the agent**: Spritely starts the program its maker published, unchanged, and never reads or keeps its sign-in. You use it under your own account and its terms, so it is meant for you, on your computer, not for a server that others share.
 - **What agents may do**: each drawing has a folder of its own. Codex and Antigravity run in their sandbox, without a network, and can write only there. Claude Code has no such sandbox everywhere: its file tools stay in that folder and Python is the only program it may start, but that Python isn't confined.
 

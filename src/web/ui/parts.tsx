@@ -82,7 +82,7 @@ export const Toasts = () => (
 );
 
 /** What to expect of Sprite Forge, wherever one chooses it. */
-export const FORGE_TIMES = "Counts towards the limits of the agent you choose. An item takes 2 to 6 minutes, a person who walks 6 or more.";
+export const FORGE_TIMES = "Counts towards the limits of the agent you choose. An item takes 2 to 6 minutes with Codex, a person who walks longer. Antigravity is slower and paints only a few pictures every few hours.";
 
 /** One or several models with their thinking level. */
 export const ModelPicker = (props: { choices: readonly ModelChoice[]; onChange: (choices: ModelChoice[]) => void; single?: boolean }) => {

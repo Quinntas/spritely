@@ -64,7 +64,7 @@ else {
   events.painting();
   if (mode === "slow") await Bun.sleep(60_000);
   events.painted();
-  if (mode === "painter-spent") { events.end("The painter answers RATE_LIMIT, so there is no picture yet."); process.exit(0); }
+  if (mode === "painter-spent") { events.end("The painter's quota is used up and resets in 3h."); process.exit(0); }
   if (mode !== "nothing" || resumed) {
     const task = JSON.parse(readFileSync("task.json", "utf8"));
     /* the first delivery is three rows too short, and needs two more columns at the left */
