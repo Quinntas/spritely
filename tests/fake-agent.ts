@@ -54,7 +54,7 @@ else {
       end: (text: string) => {
         say({ event: "step_update", step_update: { step_index: 3, state: "ACTIVE", step_type: "agent_response", text_delta: text.slice(0, 9) } });
         say({ event: "step_update", step_update: { step_index: 3, state: "DONE", step_type: "agent_response", text_delta: text.slice(9) } });
-        say({ event: "result", result: { status: "SUCCESS", response: text } });
+        say({ event: "result", result: { status: "SUCCESS", response: `I look at the task.\n${text}` } });
       },
     },
   }[who as "codex" | "claude" | "agy"];

@@ -163,7 +163,7 @@ const agy: Agent = {
       if (e.event === "init") return on.thread(text(e.conversation_id ?? e.init?.conversation_id));
       if (e.event === "result") {
         const r = e.result ?? {};
-        if (r.status === "SUCCESS") { if (r.response) on.said(text(r.response)); on.ended(); } else on.failed(text(r.error) || `Antigravity stopped (${text(r.finished_reason) || text(r.status)}).`);
+        if (r.status === "SUCCESS") { /* the response is all it said on the way, once more */ if (r.response && !spoken.words.trim()) on.said(text(r.response)); on.ended(); } else on.failed(text(r.error) || `Antigravity stopped (${text(r.finished_reason) || text(r.status)}).`);
         return;
       }
       const s = e.step_update;

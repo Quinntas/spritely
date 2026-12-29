@@ -113,6 +113,7 @@ test("Antigravity works in its sandbox, which may read the tools", async () => {
   const { job } = await make("Ferryman", 1, "agy/gemini-x-high");
   const done = await until(job.id, "done", "failed");
   expect([done.error, done.modelLabel]).toEqual([undefined, "Sprite Forge (Antigravity, Gemini X (High))"]);
+  expect((await api("GET", `/sprites/${done.spriteId}/takes`)).at(-1).note).not.toContain("I look at the task");
   const [first, second] = calls();
   expect([first.who, first.args.includes("--sandbox"), first.args.some((a) => /dangerous/.test(a)), second.args.slice(-2)]).toEqual(["agy", true, false, ["--conversation", "11111111-2222-3333-4444-555555555555"]]);
   expect(JSON.parse(first.prompt).message.content).toContain("`image-generator` subagent");
