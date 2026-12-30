@@ -1,0 +1,27 @@
+/* The one place for the values of the design; DESIGN.md says what each is for, and `bun scripts/design.ts` copies them there.
+   Greys carry no hue, so they don't tint the judgement of a sprite's colours. Everything is square with a lit and a shaded edge, as in a pixel editor. */
+:root {
+  color-scheme: dark light;
+  --bg: #3a3a3a; --raised: #4a4a4a; --hover: #585858; --press: #2e2e2e; --well: #262626; --stage: #1c1c1c;
+  --lit: #6a6a6a; --shade: #242424; --edge: #161616; --line: #2a2a2a;
+  --text: #f0f0f0; --muted: #bcbcbc;
+  --accent: #b81fcb; --accent-hover: #c32ad6; --accent-text: #f2b4fc; --accent-soft: #57255f; --on-accent: #ffffff;
+  --red: #ffa59c; --red-fill: #b3261e; --red-soft: #5b2623; --amber: #f7c65c; --amber-soft: #54421a; --green: #8fe3a2; --green-soft: #23492f;
+  --plate: #6e6e6e; --shadow: 3px 3px 0 rgb(0 0 0 / .45);
+  /* sizes of text: a page's title, a section's, everything, notes under it, marks on it */
+  --title: 17px; --heading: 14px; --body: 13px; --note: 12px; --mark: 11px;
+  /* height of anything one presses; space between two such things; space between fields and groups */
+  --control: 24px; --gap: 6px; --gap-groups: 12px;
+  font: var(--body)/1.4 "Instrument Sans Variable", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #d4d4d4; --raised: #e6e6e6; --hover: #f4f4f4; --press: #bdbdbd; --well: #ffffff; --stage: #8b8b8b;
+    --lit: #ffffff; --shade: #9d9d9d; --edge: #5c5c5c; --line: #a8a8a8;
+    --text: #161616; --muted: #4a4a4a;
+    --accent: #a81fb9; --accent-hover: #bf2fd2; --accent-text: #86148f; --accent-soft: #f0c8f6;
+    --red: #a3211a; --red-soft: #f9d3cf; --amber: #6f4800; --amber-soft: #f7dfa4; --green: #14612d; --green-soft: #bfe8cb;
+    --plate: #8a8a8a; --shadow: 3px 3px 0 rgb(0 0 0 / .25);
+  }
+}
+@media (pointer: coarse) { :root { --control: 36px; --body: 14px; } }

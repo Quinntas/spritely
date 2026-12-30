@@ -24,7 +24,7 @@ export const PopupHost = () => {
     el.style.top = `${Math.max(0, Math.min(p.y, innerHeight - r.height - 2))}px`;
     const items = () => [...el.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
     el.focus();
-    const down = (e: PointerEvent) => { if (!el.contains(e.target as Node) && !(e.target as Element).closest?.(".menus")) closePopup(); };
+    const down = (e: PointerEvent) => { if (!el.contains(e.target as Node) && !(e.target as Element).closest?.(".menus, .project")) closePopup(); };
     const key = (e: KeyboardEvent) => {
       const list = items();
       const at = list.indexOf(document.activeElement as HTMLButtonElement);

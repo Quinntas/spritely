@@ -19,7 +19,12 @@ export interface Project {
   tile: number;
   /** Height of people in pixels, 0 for none. */
   figure: number;
+  /** The game's own folder on this computer, "" when none was chosen. */
+  folder: string;
+  /** Where everything is written: relative to `folder` when it lies inside, otherwise a full path. */
   exportDir: string;
+  /** Folders of the library that are written somewhere else, by their path in the library. */
+  exportDirs: Record<string, string>;
   createdAt: number;
 }
 
@@ -149,6 +154,20 @@ export interface ExportOptions {
   scale: number;
   folders: boolean;
 }
+
+/** What lies in one folder of the project on this computer. */
+export interface FileList {
+  /** Relative to the project's folder, "" for that one itself. */
+  path: string;
+  folders: { name: string }[];
+  files: { name: string; size: number; at: number; picture: boolean }[];
+  /** How many names begin with a dot; they aren't listed. */
+  hidden: number;
+  /** How many more there are than were listed. */
+  more: number;
+}
+/** Folders of the computer, to choose one. */
+export interface FolderList { path: string; parent?: string; folders: { name: string; path: string }[] }
 
 export type ServerEvent =
   | { type: "job"; job: Job }

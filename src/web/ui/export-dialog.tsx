@@ -1,10 +1,12 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { DEFAULT_EXPORT, type ExportOptions } from "../../shared/types.ts";
 import type { SheetLayout } from "../../shared/sheet.ts";
+import { destinationOf, fullPath } from "../../shared/places.ts";
 import { download, patch, post } from "../api.ts";
-import { desktop } from "../desktop.ts";
-import { attempt, project, state, toast } from "../state.ts";
-import { Check, Dialog, Field, NumberInput, plural } from "./parts.tsx";
+import { attempt, project, putProject, state, toast } from "../state.ts";
+import type { Project } from "../../shared/types.ts";
+import { Check, Dialog, Field, Icon, NumberInput, plural } from "./parts.tsx";
+import { PathField } from "./project.tsx";
 
 const saved = (): ExportOptions => {
   try { return { ...DEFAULT_EXPORT, ...JSON.parse(localStorage.getItem("export") ?? "{}") }; } catch { return DEFAULT_EXPORT; }
@@ -25,19 +27,28 @@ export const ExportDialog = (props: { ids: string[]; onClose: () => void }) => {
   const [dir, setDir] = createSignal(untrack(() => project()?.exportDir ?? ""));
   const [busy, setBusy] = createSignal("");
   const change = (part: Partial<ExportOptions>) => setOptions((o) => ({ ...o, ...part }));
+  const here = untrack(() => project()!);
+  /* sprites whose folder has an export path of its own */
+  const apart = createMemo(() => {
+    const count = new Map<string, number>();
+    for (const id of props.ids) { const { by } = destinationOf(here, state.sprites[id]?.folder ?? ""); if (by) count.set(by, (count.get(by) ?? 0) + 1); }
+    return [...count].map(([folder, n]) => ({ folder, n, dir: here.exportDirs[folder] }));
+  });
+  const rest = () => props.ids.length - apart().reduce((n, a) => n + a.n, 0);
+  const placed = () => !rest() || !!dir().trim();
   const nothing = () => !FILES.some((f) => options()[f.key]);
   const run = (to: "zip" | "folder") => {
     setBusy(to);
     localStorage.setItem("export", JSON.stringify(options()));
     void attempt(async () => {
-      const body = { projectId: state.projectId, ids: props.ids, options: options(), to, dir: dir() };
+      const body = { projectId: state.projectId, ids: props.ids, options: options(), to, dir: dir().trim() };
       if (to === "zip") {
         const { name, files } = await download("/export", body);
         toast(`${plural(files, "file")} saved as ${name}`);
       } else {
-        const result = await post<{ dir: string; files: number }>("/export", body);
-        if (dir().trim() !== project()?.exportDir) await patch(`/projects/${state.projectId}`, { exportDir: dir() });
-        toast(`${plural(result.files, "file")} written to ${result.dir}`);
+        const result = await post<{ dirs: string[]; files: number }>("/export", body);
+        if (dir().trim() !== here.exportDir) putProject(await patch<Project>(`/projects/${here.id}`, { exportDir: dir().trim() }));
+        toast(`${plural(result.files, "file")} written to ${result.dirs.length > 1 ? plural(result.dirs.length, "folder") : result.dirs[0]}`);
       }
       props.onClose();
     }).then(() => setBusy(""));
@@ -46,8 +57,8 @@ export const ExportDialog = (props: { ids: string[]; onClose: () => void }) => {
     <Dialog
       title={`Export ${plural(props.ids.length, "sprite")}`} onClose={props.onClose}
       footer={<>
-        <button type="button" disabled={!!busy() || nothing() || !dir().trim()} onClick={() => run("folder")}>{busy() === "folder" ? "Writing…" : "Write to folder"}</button>
-        <button type="button" class="primary" disabled={!!busy() || nothing()} onClick={() => run("zip")}>{busy() === "zip" ? "Packing…" : "Download"}</button>
+        <button type="button" class={{ primary: !placed() }} disabled={!!busy() || nothing()} onClick={() => run("zip")}>{busy() === "zip" ? "Packing…" : "Download"}</button>
+        <button type="button" class={{ primary: placed() }} disabled={!!busy() || nothing() || !placed()} onClick={() => run("folder")}>{busy() === "folder" ? "Writing…" : "Write to folder"}</button>
       </>}
     >
       <div class="stack">
@@ -64,9 +75,13 @@ export const ExportDialog = (props: { ids: string[]; onClose: () => void }) => {
           <Field label="Gap"><NumberInput min={0} max={16} value={options().gap} suffix="px" onChange={(gap) => change({ gap })} /></Field>
         </div>
         <Check checked={options().folders} onChange={(folders) => change({ folders })}>Keep folders</Check>
-        <Field label="Folder on this computer" hint="Files with the same name are replaced.">
-          <span class="row"><input class="grow" placeholder="C:\games\mine\assets" value={dir()} onInput={(e) => setDir(e.currentTarget.value)} /><Show when={desktop}>{(d) => <button type="button" onClick={() => void d().chooseFolder(dir()).then((chosen) => { if (chosen) setDir(chosen); })}>Browse…</button>}</Show></span>
-        </Field>
+        <Show when={rest()} fallback={<span class="field-label">Export path</span>}>
+          <PathField label={apart().length ? `Export path for ${plural(rest(), "sprite")}` : "Export path"} placeholder={here.folder ? "assets/sprites" : "C:\\games\\mine\\assets"} value={dir()} start={fullPath(here, dir().trim()) || here.folder} onInput={setDir}
+            hint={dir().trim() && fullPath(here, dir().trim()) !== dir().trim() ? `${fullPath(here, dir().trim())}. Files with the same name are replaced.` : "Files with the same name are replaced."} />
+        </Show>
+        <Show when={apart().length}>
+          <ul class="own-paths"><For each={apart()}>{(a) => <li><Icon name="folder" /><span class="grow"><strong>{a.folder}</strong> <span class="muted">{plural(a.n, "sprite")} to {a.dir}</span></span></li>}</For></ul>
+        </Show>
       </div>
     </Dialog>
   );

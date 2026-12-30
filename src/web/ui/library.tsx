@@ -1,8 +1,10 @@
 /** All sprites of the project: folders at the left, what is in them at the right. */
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { isBlank } from "../../shared/doc.ts";
+import { destinationOf, joinPath } from "../../shared/places.ts";
 import type { Job, SpriteMeta } from "../../shared/types.ts";
 import { patch, post } from "../api.ts";
-import { dialog as windowOpen, exportSprites, askFor, importFiles, newSprites, show } from "../commands.tsx";
+import { dialog as windowOpen, exportPath, exportSprites, askFor, importFiles, newSprites, show } from "../commands.tsx";
 import { go } from "../route.ts";
 import { activeJobs, attempt, docOf, folders, followLive, jobs, liveOf, needDoc, project, sprites, state, toast } from "../state.ts";
 import { marking, setMarking } from "../surfaces.ts";
@@ -64,11 +66,12 @@ const Status = (props: { sprite: SpriteMeta; job?: Job }) => (
 const Card = (props: { sprite: SpriteMeta; onPick: (range: boolean) => void; onMenu: (e: MouseEvent) => void }) => {
   const job = jobOf(untrack(() => props.sprite.id));
   const on = () => picked().has(props.sprite.id);
+  const blank = createMemo(() => { const d = docOf(props.sprite.id); return !!d && isBlank(d); });
   return (
     <article class={["card", { on: on() }]} onContextMenu={(e) => props.onMenu(e)}>
       <a class="card-open" href={`#/s/${props.sprite.id}`} onClick={(e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) { e.preventDefault(); props.onPick(e.shiftKey); } }}>
-        <Thumb sprite={props.sprite} box={112} job={job()} />
-        <span class="card-name">{props.sprite.name}</span>
+        <Thumb sprite={props.sprite} box={112} job={job()} /><Show when={!job() && blank()}><span class="card-blank"><span class="tag">Empty</span></span></Show>
+        <span class="card-name" title={props.sprite.name}>{props.sprite.name}</span>
       </a>
       <span class="card-line"><span class="muted">{props.sprite.w}×{props.sprite.h}{props.sprite.frames > 1 ? `, ${props.sprite.frames} frames` : ""}</span><Status sprite={props.sprite} job={job()} /></span>
       <label class="card-pick"><input type="checkbox" aria-label={`Select ${props.sprite.name}`} checked={on()} onClick={(e) => { props.onPick(e.shiftKey); }} /></label>
@@ -121,6 +124,10 @@ const Folders = () => {
   const flip = (path: string) => { const next = new Set(closed()); if (!next.delete(path)) next.add(path); setClosed(next); };
   const decide = () => sprites().filter((s) => s.openTakes > 0).length;
   const choose = (what: Filter, where: string) => { setFilter(what); setFolder(where); setSearch(""); };
+  const menu = (path: string) => (e: MouseEvent) => menuAt(e, [
+    { label: "Export this folder…", run: () => exportSprites(sprites().filter((s) => s.folder === path || s.folder.startsWith(`${path}/`)).map((s) => s.id)) },
+    { label: "Export path…", run: () => exportPath(path) },
+  ]);
   const row = (label: string, icon: "home" | "spark" | "check" | "alert", what: Filter, count: () => number) => (
     <button type="button" class="branch" aria-current={filter() === what && !folder() ? "true" : undefined} onClick={() => choose(what, "")}><Icon name={icon} /><span class="grow">{label}</span><span class="muted">{count()}</span></button>
   );
@@ -133,13 +140,27 @@ const Folders = () => {
       <hr />
       <For each={shown()} keyed={(b) => b.path}>
         {(b) => (
-          <div class="branch-row" style={{ "--depth": String(b().depth) }}>
+          <div class="branch-row" style={{ "--depth": String(b().depth) }} onContextMenu={(e) => menu(b().path)(e)}>
             <Show when={b().inside} fallback={<span class="twig" />}><button type="button" class="twig" aria-label={closed().has(b().path) ? `Open ${b().name}` : `Close ${b().name}`} aria-expanded={closed().has(b().path) ? "false" : "true"} onClick={() => flip(b().path)}>{closed().has(b().path) ? "+" : "−"}</button></Show>
-            <button type="button" class="branch" aria-current={folder() === b().path ? "true" : undefined} onClick={() => { choose("all", b().path); if (closed().has(b().path)) flip(b().path); }}><Icon name="folder" /><span class="grow">{b().name}</span><span class="muted">{b().count}</span></button>
+            <button type="button" class="branch" aria-current={folder() === b().path ? "true" : undefined} onClick={() => { choose("all", b().path); if (closed().has(b().path)) flip(b().path); }}><Icon name="folder" /><span class="grow">{b().name}</span><Show when={project()?.exportDirs[b().path]}>{(to) => <span class="own-path" title={`Exported to ${to()}`}><Icon name="export" size={11} /></span>}</Show><span class="muted">{b().count}</span></button>
           </div>
         )}
       </For>
     </nav>
+  );
+};
+
+/** Says where the folder in front is written, and lets one change it. */
+const ExportsTo = (props: { folder: string }) => {
+  const to = () => { const p = project(); if (!p) return ""; const { dir, rest } = destinationOf(p, props.folder); return dir ? joinPath(dir === "." ? "the project folder" : dir, rest) : ""; };
+  return (
+    <div class="exports-to">
+      <Show when={to()} fallback={<><span class="muted">{props.folder ? `No export path for ${props.folder}` : "No export path yet"}</span><button type="button" class="link" onClick={() => exportPath(props.folder)}>Set one</button></>}>
+        <span class="muted">{props.folder ? `${props.folder.split("/").at(-1)} exports to` : "Exports to"}</span><span class="to" title={to()}>{to()}</span><button type="button" class="link" onClick={() => exportPath(props.folder)}>Change</button>
+      </Show>
+      <span class="spacer" />
+      <a href="#/files">Project files</a>
+    </div>
   );
 };
 
@@ -189,12 +210,12 @@ export const Library = () => {
     </Dialog>
   ));
   /** What one can do with the card under the pointer, or with all chosen ones. */
-  const menu = (s: SpriteMeta) => (e: MouseEvent) => {
-    const list = picked().has(s.id) ? chosen() : [s];
+  const menu = (s?: SpriteMeta) => (e: MouseEvent) => {
+    const list = !s || picked().has(s.id) ? chosen() : [s];
     const all = list.map((x) => x.id);
     const good = list.every((x) => x.status === "approved"), example = list.every((x) => x.example);
     menuAt(e, [
-      ...(list.length === 1 ? [{ label: "Open", run: () => go(`#/s/${s.id}`) }] : []),
+      ...(list.length === 1 ? [{ label: "Open", run: () => go(`#/s/${list[0].id}`) }] : []),
       { label: "Ask a model…", run: () => askFor(all) }, { label: "Export…", run: () => exportSprites(all) }, "-",
       { label: "Approved", on: good, run: () => change(all, { status: good ? "draft" : "approved" }) }, { label: "Example for models", on: example, run: () => change(all, { example: !example }) }, "-",
       { label: "Move to folder…", run: () => moveTo(all) }, { label: "Duplicate", run: () => duplicate(all) }, { label: "Delete…", run: () => askDelete(list) },
@@ -240,6 +261,7 @@ export const Library = () => {
             <span class="search"><Icon name="search" /><input type="search" aria-label="Search" placeholder={folder() ? `Search in ${folder().split("/").at(-1)}` : "Search"} value={search()} onInput={(e) => setSearch(e.currentTarget.value)} /></span>
             <IconButton icon="grid" label="Grid" pressed={view() === "grid"} onClick={() => setView("grid")} /><IconButton icon="lineup" label="Line up on one ground, to judge sizes" pressed={view() === "lineup"} onClick={() => setView("lineup")} />
           </div>
+          <ExportsTo folder={folder()} />
           <div class="shelf-scroll">
             <Show when={shown().length} fallback={<p class="muted">No sprite matches.</p>}>
               <Show when={view() === "grid"} fallback={<LineUp list={shown().slice(0, most())} />}>
@@ -265,11 +287,12 @@ export const Library = () => {
           <strong>{chosen().length} selected</strong>
           <button type="button" class="primary" onClick={() => exportSprites(ids())}>Export</button>
           <button type="button" onClick={() => askFor(ids())}>Ask a model</button>
-          <button type="button" onClick={() => change(ids(), { status: chosen().every((s) => s.status === "approved") ? "draft" : "approved" })}>{chosen().every((s) => s.status === "approved") ? "Back to draft" : "Approve"}</button>
-          <button type="button" onClick={() => change(ids(), { example: !chosen().every((s) => s.example) })}>{chosen().every((s) => s.example) ? "No longer an example" : "Use as example"}</button>
-          <button type="button" onClick={() => moveTo(ids())}>Move</button>
-          <button type="button" onClick={() => duplicate(ids())}>Duplicate</button>
-          <button type="button" class="danger" onClick={() => askDelete(chosen())}>Delete</button>
+          <button type="button" class="wide-only" onClick={() => change(ids(), { status: chosen().every((s) => s.status === "approved") ? "draft" : "approved" })}>{chosen().every((s) => s.status === "approved") ? "Back to draft" : "Approve"}</button>
+          <button type="button" class="wide-only" onClick={() => change(ids(), { example: !chosen().every((s) => s.example) })}>{chosen().every((s) => s.example) ? "No longer an example" : "Use as example"}</button>
+          <button type="button" class="wide-only" onClick={() => moveTo(ids())}>Move</button>
+          <button type="button" class="wide-only" onClick={() => duplicate(ids())}>Duplicate</button>
+          <IconButton icon="more" label="More" class="phone-only" onClick={(e) => menu()(e)} />
+          <button type="button" class="danger wide-only" onClick={() => askDelete(chosen())}>Delete</button>
           <IconButton icon="close" label="Clear selection" onClick={clear} />
         </div>
       </Show>

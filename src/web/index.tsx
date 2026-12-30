@@ -1,4 +1,5 @@
 import "@fontsource-variable/instrument-sans";
+import "./tokens.css";
 import "./styles.css";
 import { render } from "@solidjs/web";
 import { App } from "./app.tsx";

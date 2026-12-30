@@ -126,11 +126,19 @@ export const buildExport = (entries: readonly Entry[], options: ExportOptions, r
 export const zip = (files: Record<string, Uint8Array>): Uint8Array =>
   zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, [v, { level: k.endsWith(".png") || k.endsWith(".gif") ? 0 : 6 }] as const])) as never);
 
-export const writeFiles = async (dir: string, files: Record<string, Uint8Array>): Promise<void> => {
-  if (!isAbsolute(dir)) throw new Error("Give the export folder as a full path, such as C:\\games\\mine\\assets");
-  for (const [path, bytes] of Object.entries(files)) {
-    const target = join(dir, path);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, bytes);
+/** Writes to several folders. Nothing is written when two of them would claim the same file. */
+export const writePlaces = async (places: readonly { dir: string; files: Record<string, Uint8Array> }[]): Promise<void> => {
+  const targets = new Map<string, { path: string; bytes: Uint8Array }>();
+  for (const { dir, files } of places) {
+    if (!isAbsolute(dir)) throw new Error("Give the export path in full, such as C:\\games\\mine\\assets");
+    for (const [name, bytes] of Object.entries(files)) {
+      const path = join(dir, name);
+      if (targets.has(path.toLowerCase())) throw new Error(`Two sprites would be written to ${path}. Give one of the folders another export path.`);
+      targets.set(path.toLowerCase(), { path, bytes });
+    }
+  }
+  for (const { path, bytes } of targets.values()) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
   }
 };

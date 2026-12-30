@@ -7,10 +7,11 @@ import { desktop } from "./desktop.ts";
 import { go } from "./route.ts";
 import { cropped, spread } from "./ui/selection.ts";
 import { closeTab, current, here, sayBusy, type Session } from "./session.ts";
-import { attempt, openProject, sprites, state } from "./state.ts";
+import { attempt, openProject, project, sprites, state } from "./state.ts";
 import { marking, setMarking } from "./surfaces.ts";
 import { AskDialog } from "./ui/ask-dialog.tsx";
-import { BetweenDialog, ClipDialog, Details, DurationDialog, HelpDialog, LayerDialog, NewProject, RecolorDialog, Versions } from "./ui/dialogs.tsx";
+import { BetweenDialog, ClipDialog, Details, DurationDialog, HelpDialog, LayerDialog, RecolorDialog, Versions } from "./ui/dialogs.tsx";
+import { ExportPathDialog, ProjectDialog } from "./ui/project.tsx";
 import { DrawDialog } from "./ui/draw-dialog.tsx";
 import { ExportDialog } from "./ui/export-dialog.tsx";
 import { ImportDialog } from "./ui/import-dialog.tsx";
@@ -32,7 +33,7 @@ const chooseFiles = () => {
   input.click();
 };
 export const newSprites = () => show((close) => <DrawDialog onClose={close} />);
-export const newProject = () => show((close) => <NewProject onClose={close} onMade={async (p: Project) => { await openProject(p.id); go("#/look"); }} />);
+export const newProject = () => show((close) => <ProjectDialog onClose={close} onMade={async (p: Project) => { await openProject(p.id); go("#/look"); }} />);
 export const exportSprites = (ids: string[]) => show((close) => <ExportDialog ids={ids} onClose={close} />);
 export const askFor = (ids: string[]) => show((close) => <AskDialog ids={ids} kind="edit" onClose={close} />);
 export const betweenFrames = (s: Session) => {
@@ -52,6 +53,18 @@ const order = () => sprites().map((s) => s.id);
 const neighbour = (id: string, by: number) => { const list = order(); const at = list.indexOf(id); return at < 0 ? undefined : list[at + by]; };
 
 /* ---- menus ---- */
+
+/** Where a folder of the library is written, or the whole project; `to` is suggested. */
+export const exportPath = (folder = "", to?: string) => show((close) => <ExportPathDialog folder={folder} to={to} onClose={close} />);
+export const projectSettings = () => { const p = project(); if (p) show((close) => <ProjectDialog project={p} onClose={close} />); };
+/** The other projects, and what one does with this one. */
+export const projectEntries = (): Entry[] => [
+  ...state.projects.map((p): Command => ({ label: p.name, on: p.id === state.projectId, run: () => { if (p.id !== state.projectId) void attempt(() => openProject(p.id)); } })),
+  "-",
+  { label: "Project files", run: () => go("#/files") },
+  { label: "Project settings…", run: projectSettings },
+  { label: "New project…", run: newProject },
+];
 
 export const frameMenu = (s: Session): Entry[] => {
   const e = s.editor;
@@ -102,7 +115,7 @@ export const menus = (): Menu[] => {
   const draws = ready && !e!.peek() && !s!.live();
   const picked = ready && !!e!.selection();
   const meta = e?.meta();
-  const flag = (label: string, key: Parameters<typeof toggle>[0], keys?: string): Command => ({ label, keys, on: ui[key], run: () => toggle(key) });
+  const flag = (label: string, key: Parameters<typeof toggle>[0], keys?: string): Command => ({ label, keys, on: ui[key], run: () => toggle(key), off: !ready });
   return [
     { label: "File", items: [
       { label: "New sprites…", keys: "Alt+Shift+N", run: newSprites },
@@ -156,7 +169,7 @@ export const menus = (): Menu[] => {
       "-",
       flag("Colours", "colors"), flag("Timeline", "timeline", "Tab"), flag("Small pictures in the timeline", "thumbs"), flag("Preview", "preview", "F7"), flag("Side panel", "dock"),
       "-",
-      ...(["checker", "dark", "light", "sky"] as Backdrop[]).map((b): Command => ({ label: `Background: ${b}`, on: ui.backdrop === b, run: () => set({ backdrop: b }) })),
+      ...(["checker", "dark", "light", "sky"] as Backdrop[]).map((b): Command => ({ label: `Background: ${b}`, on: ui.backdrop === b, run: () => set({ backdrop: b }), off: !ready })),
     ] },
     { label: "Model", items: [
       { label: "Remarks on the picture", keys: "R", on: marking(), run: () => setMarking(!untrack(marking)) },
@@ -170,8 +183,11 @@ export const menus = (): Menu[] => {
     { label: "Project", items: [
       { label: "All sprites", on: here() === "", run: () => go("#/") },
       { label: "Look: style, palette, references", on: here() === "look", run: () => go("#/look") },
+      { label: "Project files", on: here() === "files", run: () => go("#/files") },
+      { label: "Export path…", run: () => exportPath() },
+      { label: "Project settings…", run: projectSettings },
       "-",
-      ...state.projects.map((p): Command => ({ label: p.name, on: p.id === state.projectId, run: () => void attempt(() => openProject(p.id)) })),
+      ...state.projects.map((p): Command => ({ label: p.name, on: p.id === state.projectId, run: () => { if (p.id !== state.projectId) void attempt(() => openProject(p.id)); } })),
       { label: "New project…", run: newProject },
     ] },
     { label: "Help", items: [{ label: "Keys and mouse", keys: "F1", run: () => show((close) => <HelpDialog menus={untrack(menus)} onClose={close} />) }] },

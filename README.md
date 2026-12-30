@@ -113,6 +113,17 @@ When a plan reaches its limit, its drawings wait and carry on by themselves. Fin
 5. **Correct**: point at what is wrong (see below), draw on it yourself, ask for a change to chosen frames, or add in-between frames, either computed at once or drawn by a model.
 6. **Export**: one sprite or hundreds, as a zip or straight into a folder of your game.
 
+## Projects and your game's folder
+
+Each game is a project with its own style, palette, references and open sprites. The button at the top left names the project in front and switches to another.
+
+In **Project settings** choose the **project folder**, which is the folder of your game:
+
+- **Export path**: where everything is written, such as `assets/sprites`. It is kept relative to the project folder, so you can move the game.
+- **A folder can go elsewhere**: open a folder in the library and press **Change** beside its export path. Everything in it, and in the folders inside it, is written there.
+- **Files** shows what else lies in the game's folder. Look at pictures and text, import pictures (a sheet with its frames, when its data lies beside it), or make the open folder the export path. Spritely never changes or deletes anything there except the files an export writes. Hidden files are only counted.
+
+
 ## Remarks on the picture
 
 Press `R`, or the **Remarks** button, and point.
@@ -185,15 +196,18 @@ Models other than Sprite Forge write plain text, one command per line, so any la
 | `src/server` | Bun server, SQLite, accounts, queue, export; `agents.ts` starts Codex, Antigravity and Claude Code, `forge.ts` runs a drawing with them |
 | `forge` | what Sprite Forge's agents work with: the skills of Agent Sprite Forge (MIT), the brief, the delivery |
 | `src/web` | SolidJS 2 page: `commands.tsx` has all menus and keys, `session.ts` the open sprites, `ui/marking.tsx` the remarks |
-| `scripts` | development server, building the desktop app |
+| `scripts` | development server, building the desktop app, the values in `DESIGN.md` |
 | `desktop` | the desktop app: starts the server and shows its page in a window |
 | `tests` | `bun test tests`; no account needed |
 
 ## Working on it
 
+[PRODUCT.md](PRODUCT.md) says who Spritely is for, [DESIGN.md](DESIGN.md) how it looks and behaves.
+
 | Command | |
 | --- | --- |
 | `bun run dev` | server and a reloading page on http://127.0.0.1:4401 |
+| http://127.0.0.1:4401/design.html | with `bun run dev`: every component on one page |
 | `bun run typecheck`, `bun test tests` | checks |
 | `python -m unittest tests/test_deliver.py` | checks of Sprite Forge's delivery; needs `forge/requirements.txt` |
 | `bun run desktop` | the desktop app from the sources |

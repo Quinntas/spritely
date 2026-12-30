@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-j
 import type { SpriteKind } from "../../shared/checks.ts";
 import { type Clip, fromWire, type LoopMode, MAX_SIDE, resizeDoc } from "../../shared/doc.ts";
 import { nameOfColor, paletteColors } from "../../shared/palette.ts";
-import type { Project, SpriteFull } from "../../shared/types.ts";
+import type { SpriteFull } from "../../shared/types.ts";
 import { get, patch, post } from "../api.ts";
 import { attempt, folders, project } from "../state.ts";
 import { SpriteView } from "../view.tsx";
@@ -12,16 +12,6 @@ import type { EditorState } from "./editor-state.ts";
 import { Dialog, Field, NumberInput, plural, Segments } from "./parts.tsx";
 import type { Menu } from "./popup.tsx";
 import { ui } from "./tools.ts";
-
-export const NewProject = (props: { onClose: () => void; onMade: (p: Project) => void }) => {
-  const [name, setName] = createSignal("");
-  const make = () => void attempt(async () => { props.onMade(await post<Project>("/projects", { name: name() })); props.onClose(); });
-  return (
-    <Dialog title="New project" onClose={props.onClose} footer={<button type="button" class="primary" disabled={!name().trim()} onClick={make}>Create</button>}>
-      <form onSubmit={(e) => { e.preventDefault(); if (name().trim()) make(); }}><Field label="Name" hint="Each game has its own style, palette and references."><input autofocus value={name()} onInput={(e) => setName(e.currentTarget.value)} /></Field></form>
-    </Dialog>
-  );
-};
 
 export const Versions = (props: { editor: EditorState; onClose: () => void }) => {
   const [list, setList] = createSignal<{ id: string; label: string; createdAt: number; doc: SpriteFull["doc"] }[] | undefined>(undefined);

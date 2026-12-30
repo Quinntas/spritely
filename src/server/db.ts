@@ -19,6 +19,9 @@ create table if not exists projects (
   id text primary key, name text not null, style text not null, rules text not null, palette text not null,
   lock integer not null, tile integer not null, figure integer not null, export_dir text not null, created_at integer not null
 );
+create table if not exists places (
+  project_id text primary key references projects(id) on delete cascade, folder text not null, export_dirs text not null
+);
 create table if not exists sprites (
   id text primary key, project_id text not null references projects(id) on delete cascade,
   name text not null, folder text not null, kind text not null, status text not null, example integer not null,
@@ -75,26 +78,29 @@ export const setSetting = (key: string, value: string): void => void db.query("i
 
 const toProject = (r: Row): Project => ({
   id: r.id, name: r.name, style: r.style, rules: JSON.parse(r.rules), palette: JSON.parse(r.palette), lock: !!r.lock,
-  tile: r.tile, figure: r.figure, exportDir: r.export_dir, createdAt: r.created_at,
+  tile: r.tile, figure: r.figure, folder: r.folder ?? "", exportDir: r.export_dir, exportDirs: r.export_dirs ? JSON.parse(r.export_dirs) : {}, createdAt: r.created_at,
 });
+/* a table of its own, so that an older Spritely can still open the same data */
+const PROJECT = "select projects.*, places.folder, places.export_dirs from projects left join places on places.project_id = projects.id";
 
-export const listProjects = (): Project[] => db.query<Row, []>("select * from projects order by created_at").all().map(toProject);
-export const getProject = (id: string): Project => toProject(must(db.query<Row, [string]>("select * from projects where id = ?").get(id), "project"));
+export const listProjects = (): Project[] => db.query<Row, []>(`${PROJECT} order by created_at`).all().map(toProject);
+export const getProject = (id: string): Project => toProject(must(db.query<Row, [string]>(`${PROJECT} where id = ?`).get(id), "project"));
 
-export const saveProject = (p: Project): Project => {
+export const saveProject = db.transaction((p: Project): Project => {
   db.query(`insert into projects values ($id,$name,$style,$rules,$palette,$lock,$tile,$figure,$dir,$at)
     on conflict(id) do update set name=$name, style=$style, rules=$rules, palette=$palette, lock=$lock, tile=$tile, figure=$figure, export_dir=$dir`)
     .run({
       id: p.id, name: p.name, style: p.style, rules: JSON.stringify(p.rules), palette: JSON.stringify(p.palette), lock: p.lock ? 1 : 0,
       tile: p.tile, figure: p.figure, dir: p.exportDir, at: p.createdAt,
     });
+  db.query("insert into places values (?,?,?) on conflict(project_id) do update set folder = excluded.folder, export_dirs = excluded.export_dirs").run(p.id, p.folder, JSON.stringify(p.exportDirs));
   return p;
-};
+});
 
 export const createProject = (name: string, over: Partial<Project> = {}): Project =>
   saveProject({
     style: "Side view pixel art. Crisp single pixels, light from the upper left, a very dark tone of the thing itself as its outline.",
-    rules: [], palette: DEFAULT_PALETTE as Ramp[], lock: true, tile: 16, figure: 0, exportDir: "", ...over, id: uid(), name, createdAt: now(),
+    rules: [], palette: DEFAULT_PALETTE as Ramp[], lock: true, tile: 16, figure: 0, folder: "", exportDir: "", exportDirs: {}, ...over, id: uid(), name, createdAt: now(),
   });
 
 export const deleteProject = (id: string): void => void db.query("delete from projects where id = ?").run(id);

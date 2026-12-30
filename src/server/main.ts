@@ -3,6 +3,7 @@ import { join, normalize } from "node:path";
 import type { SpriteKind } from "../shared/checks.ts";
 import { type DocWire, fromWire, MAX_SIDE, newDoc } from "../shared/doc.ts";
 import { PROVIDERS, type ProviderId } from "../shared/models.ts";
+import { destinationOf, fullPath } from "../shared/places.ts";
 import { normalizeHex, parsePalette, type Ramp } from "../shared/palette.ts";
 import { readRemarks } from "../shared/remarks.ts";
 import { type Credential, DEFAULT_EXPORT, type ExportOptions, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
@@ -10,7 +11,8 @@ import { publish, subscribe } from "./bus.ts";
 import * as credentials from "./credentials.ts";
 import * as store from "./db.ts";
 import { forgeModels, forgeStatus, whatIsMissing } from "./forge.ts";
-import { buildExport, fileName, writeFiles, zip } from "./export.ts";
+import { buildExport, fileName, writePlaces, zip } from "./export.ts";
+import { listFiles, listFolders, settle, textFile, wholeFile } from "./files.ts";
 import * as jobs from "./jobs.ts";
 import { readModels } from "./llm.ts";
 import { lockData } from "./lock.ts";
@@ -65,9 +67,14 @@ const projectPatch = (b: any): Partial<Project> => ({
   ...(b.lock !== undefined ? { lock: !!b.lock } : {}),
   ...(b.tile !== undefined ? { tile: int(b.tile, 0, 256, 16) } : {}),
   ...(b.figure !== undefined ? { figure: int(b.figure, 0, 256, 0) } : {}),
+  ...(b.folder !== undefined ? { folder: str(b.folder, 500).trim() } : {}),
   ...(b.exportDir !== undefined ? { exportDir: str(b.exportDir, 500).trim() } : {}),
+  ...(b.exportDirs && typeof b.exportDirs === "object" ? { exportDirs: Object.fromEntries(Object.entries(b.exportDirs).slice(0, 500).map(([k, v]) => [k.slice(0, 120), str(v, 500)])) } : {}),
 });
-on("POST /projects", ({ body }) => store.createProject(str(body.name, 80).trim() || "Untitled", projectPatch(body)));
+on("POST /projects", async ({ body }) => {
+  const { folder, exportDir, exportDirs } = await settle({ folder: "", exportDir: "", exportDirs: {}, ...projectPatch(body) } as Project);
+  return store.createProject(str(body.name, 80).trim() || "Untitled", { ...projectPatch(body), folder, exportDir, exportDirs });
+});
 /** Checks every sprite again, a few at a time so that the server stays quick meanwhile. */
 const rechecking = new Map<string, number>();
 const recheckAll = async (projectId: string) => {
@@ -79,8 +86,12 @@ const recheckAll = async (projectId: string) => {
     await Bun.sleep(0);
   }
 };
-on("PATCH /projects/:id", ({ params: [id], body }) => {
-  const project = store.saveProject({ ...store.getProject(id), ...projectPatch(body) });
+on("PATCH /projects/:id", async ({ params: [id], body }) => {
+  const change = projectPatch(body);
+  const placed = change.folder ?? change.exportDir ?? change.exportDirs;
+  const before = store.getProject(id);
+  const places = placed === undefined ? {} : await settle({ ...before, ...change }, before).then(({ folder, exportDir, exportDirs }) => ({ folder, exportDir, exportDirs }));
+  const project = store.saveProject({ ...store.getProject(id), ...change, ...places });
   publish({ type: "project", project });
   if (body.palette !== undefined || body.lock !== undefined || body.figure !== undefined)
     recheckAll(project.id);
@@ -104,6 +115,15 @@ on("POST /palette", async ({ body }) => {
   if (!response?.ok) throw new Bad(`Lospec has no palette called "${slug}"`);
   return parsePalette(await response.text());
 });
+
+/* ---- the project's folder ---- */
+
+/** Pictures can be asked for by any page the browser has open; this keeps them to our own. */
+const ours = (request: Request) => { const from = request.headers.get("sec-fetch-site"); if (from && from !== "same-origin") throw new Bad("Only Spritely may read these files"); };
+on("GET /projects/:id/files", ({ params: [id], url, request }) => { ours(request); return listFiles(store.getProject(id), url.searchParams.get("path") ?? ""); });
+on("GET /projects/:id/file", ({ params: [id], url, request }) => { ours(request); return wholeFile(store.getProject(id), url.searchParams.get("path") ?? ""); });
+on("GET /projects/:id/text", ({ params: [id], url, request }) => { ours(request); return textFile(store.getProject(id), url.searchParams.get("path") ?? ""); });
+on("POST /folders", ({ body }) => listFolders(str(body.path, 1000).trim()));
 
 /* ---- sprites ---- */
 
@@ -352,14 +372,25 @@ on("POST /export", async ({ body }) => {
   const o = { ...DEFAULT_EXPORT, ...body.options } as ExportOptions;
   const options: ExportOptions = { ...o, scale: int(o.scale, 1, 16, 1), gap: int(o.gap, 0, 16, 0), layout: ["clips", "strip", "grid"].includes(o.layout) ? o.layout : "clips" };
   const entries = ids(body).map((id) => { const s = store.getSprite(id); return { name: s.name, folder: s.folder, doc: fromWire(s.doc) }; });
-  const files = buildExport(entries, options, project.palette, fileName(`${project.name}-atlas`));
-  if (!Object.keys(files).length) throw new Bad("Choose at least one kind of file");
+  const nothing = () => new Bad("Choose at least one kind of file");
+  const build = (list: typeof entries) => buildExport(list, options, project.palette, fileName(`${project.name}-atlas`));
   if (body.to === "folder") {
-    const dir = str(body.dir, 500).trim() || project.exportDir;
-    if (!dir) throw new Bad("Set an export folder first");
-    await writeFiles(dir, files);
-    return { dir, files: Object.keys(files).length };
+    const placed = body.dir === undefined ? project : await settle({ ...project, exportDir: str(body.dir, 500).trim() }, project);
+    /* sprites that go to the same place are written together, so that names are told apart */
+    const places = new Map<string, typeof entries>();
+    for (const e of entries) {
+      const { dir, rest } = destinationOf(placed, e.folder);
+      if (!dir) throw new Bad("Set an export path first");
+      const full = fullPath(placed, dir);
+      places.set(full, [...(places.get(full) ?? []), { ...e, folder: rest }]);
+    }
+    const written = [...places].map(([dir, list]) => ({ dir, files: build(list) }));
+    if (!written.some((w) => Object.keys(w.files).length)) throw nothing();
+    await writePlaces(written);
+    return { files: written.reduce((n, w) => n + Object.keys(w.files).length, 0), dirs: written.map((w) => w.dir) };
   }
+  const files = build(entries);
+  if (!Object.keys(files).length) throw nothing();
   const single = Object.entries(files);
   const [name, bytes, type] = single.length === 1
     ? [single[0][0].split("/").at(-1)!, single[0][1], "application/octet-stream"]

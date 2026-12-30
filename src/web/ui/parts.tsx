@@ -17,7 +17,8 @@ export const IconButton = (props: { icon: IconName; label: string; onClick?: (e:
 
 export const Dialog = (props: { title: string; onClose: () => void; wide?: boolean; children: JSX.Element; footer?: JSX.Element; class?: string }) => {
   let el!: HTMLDialogElement;
-  onSettled(() => { el.showModal(); });
+  /* without a field to begin with, the window itself has the keys, not its close button */
+  onSettled(() => { el.showModal(); if (!el.querySelector("[autofocus]")) el.querySelector<HTMLElement>(".dialog-body")!.focus({ preventScroll: true }); });
   return (
     <dialog
       ref={(d) => { el = d; }} class={["dialog", props.class, { wide: !!props.wide }]} aria-label={props.title}
@@ -25,7 +26,7 @@ export const Dialog = (props: { title: string; onClose: () => void; wide?: boole
       onPointerDown={(e) => { if (e.target === el) props.onClose(); }}
     >
       <header><h2>{props.title}</h2><IconButton icon="close" label="Close" onClick={() => props.onClose()} /></header>
-      <div class="dialog-body">{props.children}</div>
+      <div class="dialog-body" tabindex="-1">{props.children}</div>
       <Show when={props.footer}><footer>{props.footer}</footer></Show>
     </dialog>
   );

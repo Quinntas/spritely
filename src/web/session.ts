@@ -74,7 +74,7 @@ export const sayBusy = (s: Session): void => {
 
 /* ---- tabs ---- */
 
-const PLACES = ["look", "queue", "models"];
+const PLACES = ["look", "files", "queue", "models"];
 /** Sprites by id, and the pages that are open. */
 export const [tabs, setTabsRaw] = createSignal<string[]>([]);
 const open = new Map<string, Session>();
@@ -123,6 +123,8 @@ createRoot(() => {
     let saved: string[] = [];
     try { saved = JSON.parse(localStorage.getItem(`tabs:${id}`) ?? "[]"); } catch { /* none */ }
     const front = here();
+    /* the folder that was open belongs to the other project */
+    if (moved && route().page === "files") go("#/files");
     if (route().page === "sprite" && !state.sprites[front]) { if (!moved) toast("That sprite isn't in this project"); go("#/"); }
     setTabs([...new Set([...saved, front])].filter((t) => PLACES.includes(t) || state.sprites[t]));
   }));
