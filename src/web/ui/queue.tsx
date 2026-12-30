@@ -74,7 +74,7 @@ export const Queue = () => {
   const stuck = createMemo(() => jobs().filter((j) => j.status === "waiting" || j.status === "failed"));
   const failed = createMemo(() => jobs().filter((j) => j.status === "failed"));
   return (
-    <main class="page queue">
+    <main class="page narrow queue">
       <div class="toolbar">
         <h1>Queue</h1><span class="spacer" />
         <Show when={failed().length}><button type="button" onClick={() => void attempt(() => post("/jobs/retry", { ids: failed().map((j) => j.id) }))}>Try all failed again</button></Show>

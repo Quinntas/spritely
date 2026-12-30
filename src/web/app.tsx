@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
-import { closeDialog, dialog, menus, onKey } from "./commands.tsx";
+import { closeDialog, dialog, menus, onKey, projectEntries } from "./commands.tsx";
 import { go, route } from "./route.ts";
 import { closeTab, current, hashOf, here, sessionOf, tabs } from "./session.ts";
 import { activeJobs, state } from "./state.ts";
@@ -8,15 +8,17 @@ import { cursor, stage, zoomNow } from "./ui/canvas.tsx";
 import { nameOf } from "./ui/colorbar.tsx";
 import { Editor } from "./ui/editor.tsx";
 import type { IconName } from "./ui/icons.tsx";
+import { Files } from "./ui/files.tsx";
 import { Library } from "./ui/library.tsx";
 import { Look } from "./ui/look.tsx";
 import { chooseModel, Marking, modelName, waitingNotes } from "./ui/marking.tsx";
 import { Models } from "./ui/models.tsx";
+import { ProjectButton } from "./ui/project.tsx";
 import { Icon, IconButton, plural, Toasts } from "./ui/parts.tsx";
 import { closePopup, menuAt, popup, PopupHost, setPopup } from "./ui/popup.tsx";
 import { Queue } from "./ui/queue.tsx";
 
-const PLACES: Record<string, { label: string; icon: IconName }> = { look: { label: "Look", icon: "palette" }, queue: { label: "Queue", icon: "queue" }, models: { label: "Models", icon: "model" } };
+const PLACES: Record<string, { label: string; icon: IconName }> = { look: { label: "Look", icon: "palette" }, files: { label: "Files", icon: "folder" }, queue: { label: "Queue", icon: "queue" }, models: { label: "Models", icon: "model" } };
 
 const MenuBar = () => {
   let bar!: HTMLElement;
@@ -29,11 +31,16 @@ const MenuBar = () => {
     addEventListener("menu-step", step);
     return () => removeEventListener("menu-step", step);
   });
-  const all = (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPopup({ x: r.left, y: r.bottom, items: untrack(menus).flatMap((m) => [{ title: m.label }, ...m.items.filter((i) => i !== "-")]) }); };
+  const all = (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPopup({ x: r.left, y: r.bottom, items: untrack(menus).flatMap((m) => {
+    /* a small screen lists only what can be done here */
+    const items = m.items.filter((i) => typeof i === "object" && !("off" in i && i.off));
+    return items.length ? [{ title: m.label }, ...items] : [];
+  }) }); };
   return (
     <header class="menubar" ref={(el) => { bar = el; }}>
       <img src="/icon.svg" width="18" height="18" alt="" />
       <button type="button" class="menus phone-only" aria-label="Menu" onClick={(e) => (popup() ? closePopup() : all(e))}><Icon name="menu" /></button>
+      <ProjectButton entries={() => untrack(projectEntries)} />
       <nav class="menus wide-only" role="menubar" aria-label="Menu">
         <For each={menus().map((m) => m.label)}>
           {(label) => (
@@ -121,6 +128,7 @@ export const App = () => {
           <Switch>
             <Match when={route().page === "sprite" && route().id} keyed>{(id) => <Editor session={sessionOf(id as string)} />}</Match>
             <Match when={route().page === "look"}><Look /></Match>
+            <Match when={route().page === "files"}><Files path={route().id} /></Match>
             <Match when={route().page === "queue"}><Queue /></Match>
             <Match when={route().page === "models"}><Models /></Match>
             <Match when={route().page === "sprites"}><Library /></Match>

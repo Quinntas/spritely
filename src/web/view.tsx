@@ -127,5 +127,5 @@ export const SpriteView = (props: SpriteViewProps) => {
     const scale = props.scale ?? wholeScale(Math.min(24, (props.box ?? 96) / Math.max(doc.w, doc.h)));
     return { width: `${doc.w * scale}px`, height: `${doc.h * scale}px` };
   };
-  return <canvas ref={(el) => { canvas = el; }} class={["pixels", props.class]} style={{ ...size(), ...props.style }} role="img" aria-label={props.label} />;
+  return <canvas ref={(el) => { canvas = el; }} class={["pixels", props.class]} style={{ ...size(), ...props.style }} role={props.label ? "img" : undefined} aria-label={props.label} aria-hidden={props.label ? undefined : "true"} />;
 };

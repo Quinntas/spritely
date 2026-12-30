@@ -52,7 +52,7 @@ const Connected = (props: { credential: Credential; onReconnect: () => void }) =
         </Show>
       </div>
       <Show when={asking()}>
-        <Dialog title={`Disconnect ${c().label}?`} onClose={() => setAsking(false)} footer={<button type="button" class="danger filled" onClick={() => void attempt(async () => { await del(`/credentials/${c().id}`); setState((s) => { s.credentials = s.credentials.filter((x) => x.id !== c().id); }); })}>Disconnect</button>}>
+        <Dialog title={`Disconnect ${c().label}?`} onClose={() => setAsking(false)} footer={<><button type="button" onClick={() => setAsking(false)}>Keep</button><button type="button" class="danger filled" onClick={() => void attempt(async () => { await del(`/credentials/${c().id}`); setState((s) => { s.credentials = s.credentials.filter((x) => x.id !== c().id); }); })}>Disconnect</button></>}>
           <p>{c().provider === "forge" ? "Your agents stay installed and signed in; Spritely only stops using them." : `The ${c().provider === "chatgpt" ? "sign-in is revoked at OpenAI and" : "key is"} deleted from this computer.`} Drawings that still wait for it need another model.</p>
         </Dialog>
       </Show>
@@ -113,10 +113,10 @@ const KeyDialog = (props: { provider: ProviderId; onClose: () => void }) => {
     }).then(() => setBusy(false));
   };
   return (
-    <Dialog title={`Connect ${PROVIDER_LABELS[props.provider]}`} onClose={props.onClose} footer={<button type="button" class="primary" disabled={busy() || (!custom() && !local() && !secret().trim()) || (custom() && !url().trim())} onClick={save}>{busy() ? "Checking…" : "Connect"}</button>}>
+    <Dialog title={`Connect ${PROVIDER_LABELS[props.provider]}`} onClose={props.onClose} footer={<button type="button" class={{ primary: props.provider !== "openrouter" || !!secret().trim() }} disabled={busy() || (!custom() && !local() && !secret().trim()) || (custom() && !url().trim())} onClick={save}>{busy() ? "Checking…" : "Connect"}</button>}>
       <form class="stack" onSubmit={(e) => { e.preventDefault(); save(); }}>
         <Show when={props.provider === "openrouter"}>
-          <button type="button" class="primary" onClick={() => void attempt(async () => { location.href = (await post<{ url: string }>("/openrouter/start")).url; })}>Sign in with OpenRouter</button>
+          <button type="button" class={{ primary: !secret().trim() }} onClick={() => void attempt(async () => { location.href = (await post<{ url: string }>("/openrouter/start")).url; })}>Sign in with OpenRouter</button>
           <p class="muted">or paste a key:</p>
         </Show>
         <Show when={local()}><p>Uses the models Ollama has on this computer. Small models draw poorly; pick the largest your graphics card holds.</p></Show>

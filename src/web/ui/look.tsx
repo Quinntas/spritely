@@ -3,7 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import { formatPalette, type Ramp } from "../../shared/palette.ts";
 import type { Project, Reference } from "../../shared/types.ts";
 import { del, patch, post } from "../api.ts";
-import { attempt, openProject, project, putProject, setState, state, toast } from "../state.ts";
+import { attempt, project, putProject, setState, state, toast } from "../state.ts";
 import { Check, Dialog, Field, IconButton, NumberInput, plural } from "./parts.tsx";
 import { addReferences, FileButton } from "./references.tsx";
 
@@ -104,7 +104,6 @@ const References = () => {
 };
 
 export const Look = () => {
-  const [deleting, setDeleting] = createSignal(false);
   const [rule, setRule] = createSignal("");
   return (
     <Show when={project()}>
@@ -113,8 +112,7 @@ export const Look = () => {
           <div class="toolbar"><h1>Look</h1></div>
           <p class="muted">Every drawing request carries this, so everything comes out as one game.</p>
           <section class="stack">
-            <Field label="Project"><input value={p().name} onChange={(e) => void save({ name: e.currentTarget.value })} /></Field>
-            <Field label="Style"><textarea rows={8} value={p().style} onChange={(e) => void save({ style: e.currentTarget.value })} /></Field>
+            <Field label="Style"><textarea class="fit tall" value={p().style} onChange={(e) => void save({ style: e.currentTarget.value })} /></Field>
             <div class="field">
               <span class="field-label">Standing remarks</span>
               <ul class="rules">
@@ -133,22 +131,6 @@ export const Look = () => {
           </section>
           <PaletteEditor project={p()} />
           <References />
-          <section class="stack">
-            <h2>Export folder</h2>
-            <Field label="Folder on this computer" hint="“Write to folder” puts files here."><input value={p().exportDir} placeholder="C:\games\mine\assets" onChange={(e) => void save({ exportDir: e.currentTarget.value })} /></Field>
-          </section>
-          <section class="row"><button type="button" class="danger" onClick={() => setDeleting(true)}>Delete project</button></section>
-          <Show when={deleting()}>
-            <Dialog title={`Delete ${p().name}?`} onClose={() => setDeleting(false)} footer={<button type="button" class="danger filled" onClick={() => void attempt(async () => {
-              const { projects } = await del<{ projects: Project[] }>(`/projects/${p().id}`);
-              setDeleting(false);
-              setState((s) => { s.projects = projects; });
-              await openProject(projects[0].id);
-              location.hash = "#/";
-            })}>Delete {plural(Object.keys(state.sprites).length, "sprite")}</button>}>
-              <p>All its sprites, takes and references are removed. This can't be undone. Export first if you want to keep them.</p>
-            </Dialog>
-          </Show>
         </main>
       )}
     </Show>

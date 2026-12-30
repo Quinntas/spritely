@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync } from "fflate";
-import type { Job, SpriteMeta, Take } from "../src/shared/types.ts";
+import type { Job, Project, SpriteMeta, Take } from "../src/shared/types.ts";
 import { drawAnswer, mockModel, type Reply, type Seen } from "./mock-model.ts";
 
 const data = mkdtempSync(join(tmpdir(), "spritely-"));
@@ -203,8 +203,55 @@ test("exports many sprites at once, as a download and into a folder", async () =
   const dir = join(data, "out");
   const wrote = await api("POST", "/export", { projectId: project, ids, options: { ...options, frames: false }, to: "folder", dir });
   expect(readFileSync(join(dir, "people/guard.json"), "utf8")).toContain("frameTags");
-  expect(wrote.dir).toBe(dir);
-  expect(api("POST", "/export", { projectId: project, ids, to: "folder", dir: "relative" })).rejects.toThrow("full path");
+  expect(wrote.dirs).toEqual([dir]);
+  expect(api("POST", "/export", { projectId: project, ids, to: "folder", dir: "relative" })).rejects.toThrow("in full");
+});
+
+test("a project knows its game's folder: exports go into it, folder by folder", async () => {
+  const game = join(data, "game");
+  mkdirSync(join(game, "assets"), { recursive: true });
+  const { id }: Project = await api("POST", "/projects", { name: "Harbour", folder: game, exportDir: join(game, "assets", "sprites") });
+  const set = (what: object) => api<Project>("PATCH", `/projects/${id}`, what);
+  expect((await api("GET", `/projects/${id}`)).project).toMatchObject({ folder: game, exportDir: "assets/sprites", exportDirs: {} });
+  await expect(set({ folder: join(game, "nowhere") })).rejects.toThrow("There is no folder at");
+  const doc = { ...(await api("GET", `/sprites/${(await api("GET", `/projects/${project}`)).sprites[0].id}`)).doc };
+  const put = (name: string, folder: string) => api<SpriteMeta>("POST", "/sprites", { projectId: id, name, folder, kind: "item", doc });
+  const ids = (await Promise.all([put("Lamp", "items/light/hung"), put("Pot", "items"), put("Boat", "")])).map((s) => s.id);
+  expect((await set({ exportDirs: { "items/light": join(game, "art"), "items/": " ", gone: "" } })).exportDirs).toEqual({ "items/light": "art" });
+  const write = (what: object = {}) => api("POST", "/export", { projectId: id, ids, options: { data: false }, to: "folder", ...what });
+  expect(await write()).toEqual({ files: 3, dirs: [join(game, "art"), join(game, "assets", "sprites")] });
+  expect(["art/hung/lamp.png", "assets/sprites/items/pot.png", "assets/sprites/boat.png"].map((f) => existsSync(join(game, f)))).toEqual([true, true, true]);
+  /* two that would be the same file: neither is written */
+  await set({ exportDirs: { items: "out/x" } });
+  await api("PATCH", "/sprites", { ids: [ids[2]], patch: { name: "Pot", folder: "x" } });
+  await expect(write({ dir: "out" })).rejects.toThrow(/pot\.png/);
+  expect(existsSync(join(game, "out"))).toBe(false);
+  /* without the folder, what was relative to it is kept in full */
+  expect(await set({ folder: "" })).toMatchObject({ exportDir: join(game, "assets", "sprites"), exportDirs: { items: join(game, "out", "x") } });
+  await api("DELETE", `/projects/${id}`);
+  expect(existsSync(join(game, "assets/sprites/boat.png"))).toBe(true);
+});
+
+test("the files of a project can be seen, and nothing outside its folder", async () => {
+  const game = join(data, "seen");
+  mkdirSync(join(game, "art"), { recursive: true });
+  for (const [name, text] of [["art/a.png", "png"], ["readme.txt", "Hello"], [".env", "SECRET"], ["sound.ogg", "\0\0"]]) writeFileSync(join(game, name), text);
+  writeFileSync(join(data, "outside.txt"), "private");
+  symlinkSync(data, join(game, "link"), "junction");
+  const { id }: Project = await api("POST", "/projects", { name: "Seen", folder: game });
+  const list = await api("GET", `/projects/${id}/files`);
+  expect([list.folders.map((f: any) => f.name), list.files.map((f: any) => [f.name, f.picture]), list.hidden]).toEqual([["art", "link"], [["readme.txt", false], ["sound.ogg", false]], 1]);
+  expect((await api("GET", `/projects/${id}/files?path=art`)).files[0]).toMatchObject({ name: "a.png", size: 3, picture: true });
+  expect([await api("GET", `/projects/${id}/text?path=readme.txt`), await api("GET", `/projects/${id}/text?path=sound.ogg`)]).toEqual([{ text: "Hello", cut: false }, { cut: false }]);
+  for (const path of ["../outside.txt", "art/../../outside.txt", "link/outside.txt", join(data, "outside.txt"), "\\\\server\\share"])
+    for (const kind of ["files", "file", "text"]) await expect(api("GET", `/projects/${id}/${kind}?path=${encodeURIComponent(path)}`)).rejects.toThrow("outside the project's folder");
+  await expect(api("GET", `/projects/${id}/file?path=readme.txt`)).rejects.toThrow("neither a picture");
+  /* a page of somebody else may show pictures from anywhere, but not from here */
+  expect((await fetch(`${base}/api/projects/${id}/file?path=art/a.png`)).status).toBe(200);
+  expect((await fetch(`${base}/api/projects/${id}/file?path=art/a.png`, { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(400);
+  const above = await api("POST", "/folders", { path: join(game, "art", "not-there-yet") });
+  expect([above.path, above.parent]).toEqual([join(game, "art"), game]);
+  await api("DELETE", `/projects/${id}`);
 });
 
 test("an older drawing can't overwrite a newer one", async () => {
