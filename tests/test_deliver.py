@@ -74,6 +74,46 @@ class Deliver(unittest.TestCase):
         for part in ("18 rows tall", "in frames [2]", "Frame 1 is the same picture as frame 0", "no hand for frames [0, 1, 2]"):
             self.assertIn(part, text)
 
+    def test_layers_of_a_background_keep_their_place(self):
+        sky = np.full((16, 32, 4), (52, 84, 137, 255), np.uint8)
+        sky[3, 5] = (120, 170, 221, 255)
+        hills = np.zeros((16, 32, 4), np.uint8)
+        hills[10:, 4:12] = (52, 137, 50, 255)
+        frames = [{"index": 0, "clip": "sky"}, {"index": 1, "clip": "hills"}]
+        task = {"w": 32, "h": 16, "kind": "background", "figure": 0, "alone": True, "sky": 0, "frames": frames, "pivot": {"x": 16, "y": 15}, "grow": False}
+        _, result, out = self.run_it([sky, hills], **task)
+        self.assertEqual(result["trouble"], [])
+        self.assertEqual((int((out[0][..., 3] > 0).sum()), int((out[1][10:, 4:12, 3] > 0).sum()), int((out[1][..., 3] > 0).sum())), (512, 48, 48))
+        for bad, why in (([hills, hills], "has to fill the whole canvas"), ([sky, sky], "would hide every layer"), ([sky[:12], hills[:12]], "keep its place on the canvas")):
+            said, result, _ = self.run_it(bad, **task)
+            self.assertIsNone(result)
+            self.assertIn(why, said)
+        slope = np.zeros((16, 32, 4), np.uint8)
+        for x in range(32):
+            slope[15 - x // 3:, x] = (52, 137, 50, 255)
+        _, result, _ = self.run_it([sky, slope], **task)
+        self.assertIn("hills shows a seam", " ".join(result["trouble"]))
+
+    def test_an_outfit_stays_where_it_is_worn(self):
+        helmet = np.zeros((24, 16, 4), np.uint8)
+        helmet[2:6, 5:12] = (52, 84, 137, 255)
+        os.makedirs(os.path.join(self.home.name, "input", "body"))
+        Image.fromarray(np.full((24, 16, 4), (200, 40, 40, 255), np.uint8), "RGBA").save(os.path.join(self.home.name, "input", "body", "000.png"))
+        _, result, out = self.run_it([helmet, np.zeros_like(helmet)], kind="outfit", alone=True, grow=False)
+        self.assertEqual(result["trouble"], ["Nothing is worn in frames [1]."])
+        self.assertEqual((out[0][..., 3] > 0).tolist(), (helmet[..., 3] > 0).tolist())
+        with Image.open(os.path.join(self.home.name, "out", "look.png")) as look:
+            self.assertIn((200, 40, 40), {c for _, c in look.convert("RGB").getcolors(100000)})
+
+    def test_parts_share_one_place_and_bring_their_joints(self):
+        whole, claw = self.figure(wide=12), np.zeros((32, 40, 4), np.uint8)
+        claw[12:16, 20:30] = (52, 84, 137, 255)
+        frames = [{"index": 0, "clip": "design"}, {"index": 1, "clip": "claw"}]
+        _, result, out = self.run_it([whole, claw], {"1": {"joint": [21, 14]}}, kind="boss", alone=True, w=40, h=32, pivot={"x": 20, "y": 29}, frames=frames)
+        self.assertEqual(result["anchors"]["1"], {"joint": {"x": 21, "y": 14}})
+        self.assertEqual((out[1][..., 3] > 0).tolist(), (claw[..., 3] > 0).tolist())
+        self.assertEqual(result["trouble"], [])
+
     def test_a_tile_has_to_fill_its_canvas(self):
         full = np.full((16, 16, 4), (52, 137, 50, 255), np.uint8)
         _, result, out = self.run_it([full], w=16, h=16, kind="tile", figure=0)

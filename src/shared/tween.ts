@@ -8,7 +8,7 @@ import { blankFrame, type Frame, type SpriteDoc } from "./doc.ts";
 const PATCH = 2;
 
 /** Whole-pixel movement of each pixel of `a` towards `b`; packed dx, dy pairs. */
-const flow = (a: Uint8Array, b: Uint8Array, w: number, h: number): Int8Array => {
+export const flow = (a: Uint8Array, b: Uint8Array, w: number, h: number): Int8Array => {
   const reach = Math.min(10, Math.max(3, Math.round(Math.max(w, h) / 6)));
   const steps: [number, number, number][] = [];
   for (let dy = -reach; dy <= reach; dy++)

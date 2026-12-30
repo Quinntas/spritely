@@ -4,9 +4,11 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runChecks } from "../shared/checks.ts";
+import { applyFix, type Finding, runChecks } from "../shared/checks.ts";
 import { blankFrame, cloneDoc, cloneFrame, compactColors, type DocWire, fromWire, isBlank, newDoc, shiftClips, type SpriteDoc, toWire, uid } from "../shared/doc.ts";
 import { modelLabel, signature } from "../shared/models.ts";
+import { carryOutfit, isOutfit } from "../shared/outfit.ts";
+import { withJoints } from "../shared/parts.ts";
 import { Painter, SIGNS } from "../shared/script.ts";
 import type { PlanClip } from "../shared/templates.ts";
 import { tweenFrames } from "../shared/tween.ts";
@@ -21,9 +23,13 @@ import { Disconnected } from "./oauth.ts";
 import { buildParts, SYSTEM, type Task } from "./prompt.ts";
 
 /** One request: which frames it draws, or looks at again. */
-interface Step { mode: Task["mode"]; editable: number[]; context: number[] }
+interface Step {
+  mode: Task["mode"]; editable: number[]; context: number[];
+  /** The layer it draws on, or the layers it makes one after the other. */
+  layer?: number; parts?: number[];
+}
 /** Where a job is; kept in the database between steps. */
-interface Work { doc: DocWire; steps: Step[]; next: number; notes: string[]; whole?: boolean }
+interface Work { doc: DocWire; steps: Step[]; next: number; notes: string[]; whole?: boolean; /** One more look was added for what the program measured. */ again?: boolean; /** What the program put right, to say it at the end. */ repaired?: string[] }
 
 store.db.run("create table if not exists work (job_id text primary key references jobs(id) on delete cascade, body text not null)");
 const loadWork = (id: string): Work | undefined => {
@@ -177,6 +183,32 @@ const range = (from: number, count: number) => Array.from({ length: count }, (_,
 export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams, whole = false): { doc: SpriteDoc; steps: Step[] } => {
   let doc = cloneDoc(current);
   const steps: Step[] = [];
+  const named = params.layer ? doc.layers.findIndex((l) => !l.guide && l.name.toLowerCase() === params.layer!.toLowerCase()) : -1;
+  if (params.layer && named < 0) throw new Error(`There is no layer “${params.layer}” any more`);
+  const looks = (step: Omit<Step, "mode">) => { for (let pass = 0; pass < params.passes; pass++) steps.push({ mode: "review", ...step }); };
+  const dressed = isOutfit(doc), inLayers = doc.layers.some((l) => l.scroll !== undefined || l.guide === "design" || l.shows);
+  if (dressed && (kind === "animate" || kind === "inbetween")) throw new Error("An outfit has the frames of whoever wears it. Add the movement there, then fetch the body again.");
+  if (dressed && kind === "draw") {
+    /* the first frame is designed; the program carries it to the others before a model corrects them */
+    const layer = named >= 0 ? named : doc.layers.findLastIndex((l) => !l.guide);
+    for (const f of doc.frames) f.cels[layer] = new Uint8Array(doc.w * doc.h);
+    const rest = range(1, doc.frames.length - 1);
+    steps.push({ mode: "draw", editable: [0], context: [], layer });
+    if (params.fit !== "program") for (let i = 0; i < rest.length; i += whole ? rest.length : FRAMES_PER_STEP) steps.push({ mode: "draw", editable: whole ? rest : rest.slice(i, i + FRAMES_PER_STEP), context: [0], layer });
+    looks({ editable: params.fit === "program" ? [0] : range(0, doc.frames.length), context: [0], layer });
+    return { doc, steps };
+  }
+  if (inLayers && !dressed && kind === "draw") {
+    /* every layer is a drawing of its own; the rest of the sprite begins anew with it */
+    const all = doc.layers.map((_, i) => i);
+    const parts = named >= 0 ? [named] : all;
+    doc = { ...doc, clips: [], frames: doc.frames.slice(0, 1), layers: doc.layers.map((l) => ({ ...l, ...(l.guide ? { hidden: undefined } : {}) })) };
+    for (const i of parts) { doc.frames[0].cels[i] = new Uint8Array(doc.w * doc.h); if (doc.layers[i].joint) doc.layers[i] = { ...doc.layers[i], joint: undefined }; }
+    if (whole) steps.push({ mode: "draw", editable: [0], context: [], parts });
+    else for (const layer of parts) steps.push({ mode: "draw", editable: [0], context: [], layer });
+    looks({ editable: [0], context: [], ...(whole ? { parts } : {}) });
+    return { doc, steps };
+  }
   const split = (mode: Step["mode"], frames: number[], context: number[]) => {
     if (whole) {
       if (mode !== "review" && steps.length) steps[0].editable.push(...frames);
@@ -242,6 +274,10 @@ export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams, whole
     const known = asked?.filter((f) => doc.frames[f]);
     changed = known?.length ? known : range(0, doc.frames.length);
     split("edit", changed, [0]);
+    /* an outfit changes on its own layer, never on the body */
+    const layer = named >= 0 ? named : dressed ? doc.layers.findLastIndex((l) => !l.guide) : undefined;
+    if (layer !== undefined) for (const s of steps) s.layer = layer;
+    if (layer !== undefined) { looks({ editable: changed, context: [0], layer }); return { doc, steps }; }
   }
   for (let pass = 0; pass < params.passes; pass++) split("review", changed, [0]);
   return { doc, steps };
@@ -250,8 +286,9 @@ export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams, whole
 /** The document of the sprite, or of the take this job starts from. */
 const startDoc = (job: Job): SpriteDoc => (job.params.takeId ? fromWire(store.getTake(job.params.takeId).doc) : store.getDoc(job.spriteId));
 
-const phaseOf = (step: Step, index: number, all: Step[]): string => {
+const phaseOf = (step: Step, index: number, all: Step[], doc: SpriteDoc): string => {
   if (step.mode === "review") return "Checking its own drawing";
+  if (step.layer !== undefined && !isOutfit(doc)) return `Drawing ${doc.layers[step.layer].guide ? "the whole" : doc.layers[step.layer].name}`;
   const drawing = all.filter((s) => s.mode !== "review").length;
   return drawing > 1 ? `Drawing part ${index + 1} of ${drawing}` : "Drawing";
 };
@@ -284,6 +321,7 @@ const run = async (job: Job): Promise<void> => {
         break;
       }
       work = { ...work, doc: toWire(result.doc), next: work.next + 1, notes: [...work.notes, ...result.notes] };
+      work = lookAgain(job, carriedOn(job, work, step));
       saveWork(job.id, work);
       paused.delete(laneOf(job.choice));
     }
@@ -309,10 +347,58 @@ const run = async (job: Job): Promise<void> => {
   }
 };
 
+/** After the first frame of an outfit is drawn, all others get it. */
+const carriedOn = (job: Job, work: Work, step: Step): Work => {
+  if (job.kind !== "draw" || step.mode !== "draw" || step.editable.length !== 1 || step.editable[0] !== 0 || work.doc.frames.length < 2) return work;
+  const doc = fromWire(work.doc);
+  return isOutfit(doc) ? { ...work, doc: toWire(carryOutfit(doc, 0, range(1, doc.frames.length - 1))) } : work;
+};
+
+const MOTION = ["pop", "tear", "reach", "loose", "baseline"];
+/** What was measured in frames of a job, that a repair or another look could change. */
+const measured = (job: Job, doc: SpriteDoc, frames: ReadonlySet<number>): Finding[] =>
+  runChecks(doc, store.contextFor(store.getMeta(job.spriteId).kind, store.getProject(job.projectId))).flatMap((f) => {
+    const mine = f.frames?.filter((i) => frames.has(i));
+    return f.frames ? (mine!.length ? [{ ...f, frames: mine! }] : []) : [f];
+  });
+/** Frames that still jump, tear or come loose after the last look get one more, by themselves. */
+const lookAgain = (job: Job, work: Work): Work => {
+  const last = work.steps.at(-1);
+  if (work.again || !job.params.passes || work.next < work.steps.length || last?.mode !== "review" || last.parts) return work;
+  const { doc, done } = tidied(job, fromWire(work.doc), last.editable);
+  const bad = measured(job, doc, new Set(last.editable)).filter((f) => MOTION.includes(f.code));
+  if (!bad.length) return work;
+  const frames = [...new Set(bad.flatMap((f) => f.frames ?? []))].sort((a, b) => a - b).slice(0, FRAMES_PER_STEP);
+  return { ...work, doc: toWire(doc), again: true, repaired: done, steps: [...work.steps, { ...last, editable: frames }] };
+};
+/** Repairs with one right answer, on frames that were just drawn: nobody has to turn a drawing down for them. */
+const REPAIRS: Partial<Record<NonNullable<Finding["fix"]>, string>> = { snap: "colours moved to the palette", strays: "loose pixels taken away", baseline: "feet put on the ground line" };
+const tidied = (job: Job, given: SpriteDoc, frames: readonly number[]): { doc: SpriteDoc; done: string[] } => {
+  const doc = cloneDoc(given);
+  const done: string[] = [];
+  /* what a person asked for in a finished drawing is not for a program to undo */
+  if (job.kind === "edit" || job.kind === "fix") return { doc, done };
+  const ramps = store.getProject(job.projectId).palette;
+  for (const fix of ["snap", "strays", "baseline"] as const) for (const f of measured(job, doc, new Set(frames)).filter((x) => x.fix === fix)) {
+    applyFix(doc, f, ramps);
+    if (!done.includes(REPAIRS[fix]!)) done.push(REPAIRS[fix]!);
+  }
+  return { doc, done };
+};
+
 const finish = (job: Job, work: Work): void => {
   const project = store.getProject(job.projectId);
   const meta = store.getMeta(job.spriteId);
-  const doc = fromWire(work.doc);
+  const drawn = [...new Set(work.steps.filter((s) => s.mode !== "review").flatMap((s) => s.editable))];
+  const last = tidied(job, fromWire(work.doc), drawn);
+  let { doc } = last;
+  const done = [...new Set([...(work.repaired ?? []), ...last.done])];
+  if (done.length) work.notes.push(`Repaired by itself: ${done.join(", ")}.`);
+  if (meta.kind === "boss" && doc.layers.length > 1) {
+    /* the plan has done its work once the parts stand for themselves */
+    doc = withJoints(doc);
+    if (doc.layers.some((l, i) => !l.guide && doc.frames[0].cels[i].some((v) => v))) doc.layers = doc.layers.map((l) => (l.guide === "design" ? { ...l, hidden: true } : l));
+  }
   compactColors(doc);
   const findings = runChecks(doc, store.contextFor(meta.kind, project));
   const first = isBlank(store.getDoc(job.spriteId));
@@ -345,7 +431,7 @@ const taskFor = (job: Job, doc: SpriteDoc, step: Step): Task => {
     .map((r) => ({ name: r.name, note: r.note, png: store.referencePng(r.id) }));
   return {
     project, name: meta.name, kind: meta.kind, brief: meta.brief, instructions: job.params.instructions, doc, editable: step.editable, mode: step.mode,
-    context: step.context, plan: planned, examples, pictures,
+    context: step.context, plan: planned, examples, pictures, ...(step.layer === undefined ? {} : { layer: step.layer }), ...(step.parts ? { parts: step.parts } : {}),
     remarks: (job.params.remarks ?? []).map((r) => ({ ...r, at: Math.min(r.at, doc.frames.length - 1) })).filter((r) => !r.frames || r.frames.some((f) => step.editable.includes(f))),
     turnedDown: store.listTakes(job.spriteId).filter((t) => t.status === "rejected" && t.remark).map((t) => t.remark).slice(0, 6),
   };
@@ -361,16 +447,16 @@ const perform = async (job: Job, work: Work, step: Step, signal: AbortSignal): P
     const doc = cloneDoc(base);
     const parts = buildParts(taskFor(job, doc, step));
     /* new frames of a clip begin as a copy, so a model that only moves an arm keeps the rest */
-    if (step.mode === "draw" && step.context.length)
+    if (step.mode === "draw" && step.context.length && !isOutfit(doc))
       for (const i of step.editable) {
         const { id, ms } = doc.frames[i];
         doc.frames[i] = { ...cloneFrame(doc.frames[step.context[0]], id), ms };
       }
     const signs = doc.colors;
-    const state: LiveState = { base: toWire(doc), text: "", editable: step.editable, grow: false, phase: phaseOf(step, work.next, work.steps) };
+    const state: LiveState = { base: toWire(doc), text: "", editable: step.editable, grow: false, phase: phaseOf(step, work.next, work.steps, doc) };
     live.set(job.id, state);
     publish({ type: "live-reset", jobId: job.id });
-    const painter = new Painter(doc, { ramps: project.palette, lock: project.lock, editable: new Set(step.editable) });
+    const painter = new Painter(doc, { ramps: project.palette, lock: project.lock, editable: new Set(step.editable), ...(step.layer === undefined ? {} : { layer: step.layer }) });
     /* the signs the prompt already explained */
     const preface = prefaceFor(signs);
     painter.feed(preface);
@@ -454,7 +540,7 @@ const forge = async (job: Job, work: Work, step: Step, signal: AbortSignal): Pro
       const now = deliveredAt(dir);
       if (now <= seen) return;
       /* half written, or not right yet: the next one may be */
-      try { state.base = toWire(takeIn(dir, doc, step.editable)); seen = now; show(); } catch { /* wait */ }
+      try { state.base = toWire(takeIn(dir, doc, step.editable, step)); seen = now; show(); } catch { /* wait */ }
     },
   });
   let said = await send(interrupted ? "You were interrupted. Look at what is there and go on; deliver when it is done." : review ? secondLook(found, task) : undefined);
@@ -464,7 +550,7 @@ const forge = async (job: Job, work: Work, step: Step, signal: AbortSignal): Pro
   if (!review && !deliveredAt(dir)) said = await send("Nothing was delivered: out/ has no result. Finish what is missing and run the delivery now; say why if it can't be done.");
   spent();
   if (!deliveredAt(dir)) throw new LlmError("other", said ? `Nothing was delivered: “${said.slice(0, 200)}”` : "Sprite Forge delivered nothing.");
-  return { doc: takeIn(dir, doc, step.editable), notes: said ? [said.replace(/\s+/g, " ").slice(0, 500)] : [] };
+  return { doc: takeIn(dir, doc, step.editable, step), notes: said ? [said.replace(/\s+/g, " ").slice(0, 500)] : [] };
 };
 
 const RETRY_MS = Number(process.env.SPRITELY_RETRY_MS ?? 4000);

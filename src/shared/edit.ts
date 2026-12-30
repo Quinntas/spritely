@@ -1,6 +1,6 @@
 /** Changes to a whole sprite, each a new document; what did not change is shared with the old one. The editor and the agents use the same. */
 import {
-  type Clip, cloneDoc, compactColors, type Frame, MAX_COLORS, MAX_FRAMES, resizeDoc, shiftClips, type SpriteDoc, uid,
+  type Clip, cloneDoc, compactColors, type Frame, type Layer, MAX_COLORS, MAX_FRAMES, resizeDoc, shiftClips, type SpriteDoc, uid,
 } from "./doc.ts";
 import { tweenFrames } from "./tween.ts";
 
@@ -64,7 +64,7 @@ export const movedCel = (cel: Uint8Array, w: number, h: number, dx: number, dy: 
 };
 /** Moves whole frames, all layers and points with them. */
 export const nudge = (doc: SpriteDoc, a: number, b: number, dx: number, dy: number): SpriteDoc =>
-  inRange(doc, a, b, (f) => ({ ...f, cels: f.cels.map((c) => movedCel(c, doc.w, doc.h, dx, dy)), anchors: Object.fromEntries(Object.entries(f.anchors).map(([k, v]) => [k, { ...v, x: v.x + dx, y: v.y + dy }])) }));
+  inRange(doc, a, b, (f) => ({ ...f, cels: f.cels.map((c, i) => (doc.layers[i].guide ? c : movedCel(c, doc.w, doc.h, dx, dy))), anchors: Object.fromEntries(Object.entries(f.anchors).map(([k, v]) => [k, { ...v, x: v.x + dx, y: v.y + dy }])) }));
 
 export interface Piece { px: Uint8Array; mask: Uint8Array; w: number; h: number }
 /** Every pixel of a piece from another place in it. */
@@ -95,7 +95,8 @@ export const turnFrames = (doc: SpriteDoc, a: number, b: number, how: Turn): Spr
   const mask = new Uint8Array(w * h);
   return inRange(doc, a, b, (f) => {
     let [ox, oy] = [0, 0];
-    const cels = f.cels.map((cel) => {
+    const cels = f.cels.map((cel, i) => {
+      if (doc.layers[i].guide) return cel;
       const p = TURNS[how]({ px: cel, mask, w, h });
       [ox, oy] = [Math.floor((w - p.w) / 2), Math.floor((h - p.h) / 2)];
       const out = new Uint8Array(w * h);
@@ -129,8 +130,11 @@ export const addLayer = (doc: SpriteDoc, at: number, name = `layer ${doc.layers.
   ...doc, layers: [...doc.layers.slice(0, at), { id: uid(), name }, ...doc.layers.slice(at)],
   frames: doc.frames.map((f) => ({ ...f, cels: [...f.cels.slice(0, at), new Uint8Array(doc.w * doc.h), ...f.cels.slice(at)] })),
 });
-export const changeLayer = (doc: SpriteDoc, at: number, what: { name?: string; hidden?: boolean }): SpriteDoc =>
-  ({ ...doc, layers: doc.layers.map((l, i) => (i === at ? { ...l, ...what } : l)) });
+/** What a layer is called, shows, and how it moves. A part that gets another name keeps what hangs on it. */
+export const changeLayer = (doc: SpriteDoc, at: number, what: Partial<Omit<Layer, "id" | "guide">>): SpriteDoc => {
+  const old = doc.layers[at].name;
+  return { ...doc, layers: doc.layers.map((l, i) => (i === at ? { ...l, ...what } : what.name && l.on === old ? { ...l, on: what.name } : l)) };
+};
 export const removeLayer = (doc: SpriteDoc, at: number): SpriteDoc => {
   if (doc.layers.length < 2) throw new Error("A sprite keeps at least one layer");
   return { ...doc, layers: doc.layers.filter((_, i) => i !== at), frames: doc.frames.map((f) => ({ ...f, cels: f.cels.filter((_, i) => i !== at) })) };
@@ -141,6 +145,7 @@ export const swapLayers = (doc: SpriteDoc, a: number, b: number): SpriteDoc => {
 };
 export const mergeDown = (doc: SpriteDoc, at: number): SpriteDoc => {
   if (at < 1) throw new Error("There is no layer below this one");
+  if (doc.layers[at].guide || doc.layers[at - 1].guide) throw new Error("One of these only shows what is drawn on; it can't be merged");
   return {
     ...doc, layers: doc.layers.filter((_, i) => i !== at),
     frames: doc.frames.map((f) => ({ ...f, cels: f.cels.flatMap((c, i) => (i === at ? [] : i === at - 1 ? [c.map((v, p) => f.cels[at][p] || v)] : [c])) })),

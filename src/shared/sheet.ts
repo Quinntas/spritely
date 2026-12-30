@@ -1,5 +1,6 @@
 /** Where every frame lies on an exported picture, and the data file that says so. */
 import { type SpriteDoc } from "./doc.ts";
+import { fullBlocks, isTerrain, SIDES, terrainLookup } from "./terrain.ts";
 
 export type SheetLayout = "clips" | "strip" | "grid";
 
@@ -51,10 +52,14 @@ export const sheetData = (
   image: string,
   size: { w: number; h: number },
   scale: number,
+  /** Pictures of single layers that were written too, for a game that moves them itself. */
+  layers?: readonly { name: string; image: string; scroll?: number; joint?: { x: number; y: number }; on?: string }[],
 ): object => {
   const frames: Record<string, object> = {};
   const tags: object[] = [];
   const many = entries.length > 1;
+  const terrains: Record<string, object> = {};
+  const slices: object[] = [];
   let base = 0;
   for (const { name, doc, place } of entries) {
     doc.frames.forEach((frame, i) => {
@@ -66,6 +71,7 @@ export const sheetData = (
         spriteSourceSize: { x: p.ox, y: p.oy, w: p.w, h: p.h },
         sourceSize: { w: doc.w * scale, h: doc.h * scale },
         duration: frame.ms,
+        ...(frame.mask === undefined ? {} : { mask: frame.mask }),
         ...(Object.keys(frame.anchors).length
           ? { anchors: Object.fromEntries(Object.entries(frame.anchors).map(([k, a]) => [k, { ...a, x: a.x * scale, y: a.y * scale }])) }
           : {}),
@@ -79,6 +85,15 @@ export const sheetData = (
         direction: clip.loop === "pingpong" ? "pingpong" : "forward",
         ...(clip.loop === "once" ? { repeat: "1" } : {}),
       });
+    if (isTerrain(doc))
+      terrains[name] = { tile: { w: doc.w * scale, h: doc.h * scale }, sides: SIDES, frames: terrainLookup(doc).map((i) => base + i), full: fullBlocks(doc).map((i) => base + i) };
+    if (doc.border) {
+      const { left, top, right, bottom } = doc.border;
+      slices.push({
+        name: many ? name : "border", color: "#0000ffff",
+        keys: [{ frame: base, bounds: { x: 0, y: 0, w: doc.w * scale, h: doc.h * scale }, center: { x: left * scale, y: top * scale, w: (doc.w - left - right) * scale, h: (doc.h - top - bottom) * scale } }],
+      });
+    }
     base += doc.frames.length;
   }
   return {
@@ -91,6 +106,9 @@ export const sheetData = (
       size: { w: size.w * scale, h: size.h * scale },
       scale: String(scale),
       frameTags: tags,
+      ...(slices.length ? { slices } : {}),
+      ...(Object.keys(terrains).length ? { terrains } : {}),
+      ...(layers?.length ? { layers } : {}),
       pivots: Object.fromEntries(entries.map(({ name, doc }) => [name, { x: doc.pivot.x * scale, y: doc.pivot.y * scale }])),
     },
   };

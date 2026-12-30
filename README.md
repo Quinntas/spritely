@@ -2,7 +2,7 @@
 
 # spritely
 
-Pixel art and animation for games, painted by the coding agents you already have, checked by the program, finished by you, and exported in batches.
+Pixel art and animation for a whole game, from its ground to its menus, painted by the coding agents you already have, checked by the program, finished by you, and exported in batches.
 
 ## Install
 
@@ -131,6 +131,22 @@ The desktop app has another port, usually 4410. **Model → Connected models** s
 5. **Correct**: point at what is wrong (see below), draw on it yourself, ask for a change to chosen frames, or add in-between frames, either computed at once or drawn by a model.
 6. **Export**: one sprite or hundreds, as a zip or straight into a folder of your game.
 
+## A whole game
+
+Besides single things and people, some parts of a game have rules of their own. A model draws the picture; what has to be exact, the program does.
+
+| Part | How it is made |
+| --- | --- |
+| **Ground** | Have a repeating tile drawn, such as earth. **File → New blocks with edges and corners** cuts all 47 blocks out of it (or 16, without inner corners), at once and without a model. The edge can be light and shade, or another tile such as grass, all around or only on top. **Beside it** makes blocks for where one ground passes into another. |
+| **Armour and clothes** | The kind **Outfit** is worn by a sprite you have. It is drawn over the first frame; the program then carries it through all the others, and a model corrects each one, or not, if you would rather save your allowance. When the body has changed, **Fetch the body again** keeps the outfit on it. The export holds only the outfit, frame for frame with its body. |
+| **Backgrounds** | The kind **Background** has a layer for each distance, and each layer its speed. Every layer repeats sideways. The preview lets them pass by as in the game. |
+| **Large bosses** | The kind **Boss in parts** is designed whole, then every part is drawn complete on a layer of its own. **Move the parts** makes it breathe, hover, strike or be hit, by turning the parts around their joints. |
+| **Menus** | The kind **Interface** makes panels, buttons with their states, slots, bars and tick boxes. Corners and rims stay as they are when the game stretches it; the preview shows it in several sizes. |
+
+People and animals still need a choice among takes now and then. Colours off the palette, loose pixels and feet off the ground are put right before you see the take, which says so, and a take whose movement jumps or tears is looked at once more.
+
+Not made here: sound and music, letters for a font, sloped and half blocks.
+
 ## Projects and your game's folder
 
 Each game is a project with its own style, palette, references and open sprites. The button at the top left names the project in front and switches to another.
@@ -172,7 +188,7 @@ The layout is Aseprite's: menus and tabs above, colours at the left, tools at th
 
 ## What the checks find
 
-Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 pixels, loose pixels, people of the wrong height, heads that aren't over the feet, feet that leave the ground, limbs flung out in one frame, repeated frames, jumps, torn rows and visible seams in tiles. Those with one right answer have a repair button. A model that has passes left gets the findings together with a picture of its own work and corrects it.
+Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 pixels, loose pixels, people of the wrong height, heads that aren't over the feet, feet that leave the ground, limbs flung out in one frame, repeated frames, jumps, torn rows, visible seams in tiles, blocks and backgrounds, empty or covering layers, borders that show seams when stretched, and outfits that slip off the body in a frame. Those with one right answer have a repair button. A model that has passes left gets the findings together with a picture of its own work and corrects it.
 
 ## Export
 
@@ -180,6 +196,7 @@ Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 p
 | --- | --- |
 | Sheet | `name.png`, one row per animation, a grid or a strip |
 | Data | `name.json` in Aseprite's format: frames, times, animations, pivot and anchors such as `hand` |
+| | Blocks: `meta.terrains` says which frame belongs to which neighbours. Interface: `meta.slices` has the borders, as Aseprite writes them. Backgrounds and bosses: `meta.layers` has speeds, joints and what hangs on what |
 | Frames | `name/walk-0.png`, … |
 | Layers | one sheet per layer |
 | GIF | one per animation |

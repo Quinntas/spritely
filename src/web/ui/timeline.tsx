@@ -102,7 +102,7 @@ export const Timeline = (props: { session: Session }) => {
           </div>
           <For each={layers()} keyed={false}>
             {(l) => <>
-              <div class={["layer", { on: l().at === e.layer() }]} onContextMenu={(ev) => { e.setLayer(l().at); menuAt(ev, layerMenu(s, l().at)); }}>
+              <div class={["layer", { on: l().at === e.layer(), guide: !!l().guide }]} onContextMenu={(ev) => { e.setLayer(l().at); menuAt(ev, layerMenu(s, l().at)); }}>
                 <IconButton icon={l().hidden ? "hidden" : "eye"} label={l().hidden ? `Show ${l().name}` : `Hide ${l().name}`} disabled={locked()} onClick={() => e.changeLayer(l().at, { hidden: !l().hidden })} />
                 <button type="button" class="layer-name" aria-pressed={l().at === e.layer() ? "true" : "false"} onClick={() => e.setLayer(l().at)} onDblClick={() => !locked() && layerDialog(s, l().at)}>{l().name}</button>
               </div>

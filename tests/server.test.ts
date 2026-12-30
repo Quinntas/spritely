@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync } from "fflate";
+import { fromWire } from "../src/shared/doc.ts";
 import type { Job, Project, SpriteMeta, Take } from "../src/shared/types.ts";
 import { drawAnswer, mockModel, type Reply, type Seen } from "./mock-model.ts";
 
@@ -259,4 +260,73 @@ test("an older drawing can't overwrite a newer one", async () => {
   const { doc, rev } = await api("GET", `/sprites/${s.id}`);
   await api("PUT", `/sprites/${s.id}/doc`, { doc, rev });
   expect(api("PUT", `/sprites/${s.id}/doc`, { doc, rev })).rejects.toThrow("changed somewhere else");
+});
+
+const drawn = async (item: object, params: object = {}) => {
+  const [sprite] = await api<SpriteMeta[]>("POST", "/sprites/batch", { projectId: project, items: [{ name: "Thing", w: 24, h: 32, folder: "", ...item }], draw: { choices: [choice()], variants: 1, params: { instructions: "", passes: 0, clips: [], ...params } } });
+  const [{ id }]: Job[] = (await api("GET", `/projects/${project}`)).jobs.filter((j: Job) => j.spriteId === sprite.id);
+  const done = await until(id, "done", "failed");
+  expect(done.error).toBeUndefined();
+  return { sprite, doc: fromWire((await api("GET", `/sprites/${sprite.id}`)).doc) };
+};
+test("a writing model draws backgrounds and bosses one layer after the other, each only on its own", async () => {
+  model.requests.length = 0;
+  const { sprite, doc } = await drawn({ kind: "background", layers: [{ name: "sky", shows: "dusk", scroll: 0 }, { name: "hills", shows: "blue hills", scroll: 0.4 }] });
+  expect(model.requests.length).toBe(2);
+  expect(model.requests.map((r) => /You draw on the layer “(\w+)”/.exec(r.text)?.[1])).toEqual(["sky", "hills"]);
+  expect(doc.frames[0].cels.every((c) => c.some(Boolean))).toBe(true);
+  /* what is wrong with a layer is measured: this sky has holes */
+  expect((await api("GET", `/sprites/${sprite.id}`)).findings).toBeGreaterThan(0);
+  model.requests.length = 0;
+  const before = doc.frames[0].cels[0];
+  const [again] = await api<Job[]>("POST", "/jobs", { ids: [sprite.id], kind: "edit", choices: [choice()], variants: 1, params: { instructions: "darker", passes: 0, layer: "hills" } });
+  await until(again.id, "done", "failed");
+  const [take]: Take[] = await api("GET", `/sprites/${sprite.id}/takes`);
+  expect(model.requests[0].text).toContain("You draw on the layer “hills”");
+  expect(fromWire(take.doc).frames[0].cels[0]).toEqual(before);
+  await expect(api("POST", "/jobs", { ids: [sprite.id], kind: "edit", choices: [choice()], variants: 1, params: { instructions: "x", layer: "sea" } })).rejects.toThrow("no layer “sea”");
+
+  model.requests.length = 0;
+  const boss = await drawn({ kind: "boss", layers: [{ name: "body" }, { name: "arm", on: "body" }] });
+  expect(model.requests.length).toBe(3);
+  expect(boss.doc.layers.map((l) => [l.name, l.hidden, !!l.joint])).toEqual([["design", true, false], ["body", undefined, true], ["arm", undefined, true]]);
+  await expect(drawn({ kind: "boss", layers: [{ name: "arm", on: "neck" }] })).rejects.toThrow("no such part");
+});
+test("an outfit is drawn once, carried to every frame, and its body never changes", async () => {
+  const { sprite: body, jobs } = await make("Wearer");
+  await until(jobs[0].id, "done");
+  model.requests.length = 0;
+  answer = (seen) => ({ text: `@key a blue1\n${(/Draw frame 0\./.test(seen.text) ? [0] : [1, 2, 3, 4, 5]).map((f) => (f ? `@frame ${f}\n@px a 0,0 1,0` : "@frame 0\n@layer main\n@rect 7 2 8 4 a")).join("\n")}\n@done\n` });
+  const { sprite, doc } = await drawn({ kind: "outfit", wearer: body.id });
+  const own = fromWire((await api("GET", `/sprites/${body.id}`)).doc);
+  expect(model.requests.length).toBe(2);
+  expect(model.requests[1].text).toContain("A program carried the outfit over from frame 0");
+  expect(doc.frames.map((f) => f.cels[0].filter(Boolean).length)).toEqual(own.frames.map((f) => f.cels[0].filter(Boolean).length));
+  expect(doc.frames.map((f) => f.cels[1].filter(Boolean).length)).toEqual([32, 34, 34, 34, 34, 34]);
+  expect([doc.clips.map((c) => c.name), doc.frames[3].anchors.hand]).toEqual([["idle", "walk"], own.frames[3].anchors.hand]);
+  model.requests.length = 0;
+  await drawn({ kind: "outfit", wearer: body.id }, { fit: "program" });
+  expect(model.requests.length).toBe(1);
+  answer = (seen) => ({ text: drawAnswer(seen) });
+  await expect(drawn({ kind: "outfit" })).rejects.toThrow("Say who wears");
+  await expect(drawn({ kind: "outfit", wearer: sprite.id })).rejects.toThrow("an outfit itself");
+});
+test("loose pixels and feet off the ground are put right before anybody sees them, and jumps get one more look", async () => {
+  model.requests.length = 0;
+  let looks = 0;
+  answer = (seen) => {
+    if (seen.text.includes("strict art director")) { looks++; return { text: "@note Fine.\n@done\n" }; }
+    /* a crumb in every frame, frame 3 floats and frame 4 is somewhere else entirely */
+    return { text: drawAnswer(seen).replace("@done", "@frame 1\n@px a 22,2\n@frame 3\n@move 0 0 24 31 0 -1\n@frame 4\n@move 0 0 24 32 7 0\n@done") };
+  };
+  const { jobs, sprite } = await make("Jumper", { passes: 1, clips: [{ name: "walk", loop: "loop", ms: 90, frames: ["a", "b", "c", "d", "e", "f", "g", "h"] }] });
+  const done = await until(jobs[0].id, "done", "failed");
+  answer = (seen) => ({ text: drawAnswer(seen) });
+  expect(done.error).toBeUndefined();
+  const [take]: Take[] = await api("GET", `/sprites/${sprite.id}/takes`);
+  expect(take.note).toContain("Repaired by itself: loose pixels taken away, feet put on the ground line.");
+  expect(take.findings.map((f) => f.code)).not.toContain("strays");
+  expect(take.findings.map((f) => f.code)).not.toContain("baseline");
+  expect(looks).toBe(2);
+  expect(model.requests.at(-1)!.text).toMatch(/Correct what is wrong in frames? /);
 });

@@ -18,7 +18,7 @@ const FILES: { key: "sheet" | "data" | "frames" | "gif" | "text" | "atlas" | "la
   { key: "atlas", label: "One atlas for all", hint: "Trimmed and packed, with JSON" },
   { key: "frames", label: "Single frames", hint: "PNG each" },
   { key: "gif", label: "Animated GIF", hint: "One per clip" },
-  { key: "layers", label: "Layers apart", hint: "A sheet for each layer" },
+  { key: "layers", label: "Layers apart", hint: "A sheet for each layer; backgrounds and things in parts always have them" },
   { key: "text", label: "Text", hint: "Pixels as rows of letters" },
 ];
 

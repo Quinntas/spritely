@@ -2,9 +2,12 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { applyFix, type Finding } from "../../shared/checks.ts";
 import { cloneDoc, type Clip, fromWire } from "../../shared/doc.ts";
-import { CLIP_IDEAS } from "../../shared/templates.ts";
+import { isOutfit } from "../../shared/outfit.ts";
+import { CLIP_IDEAS, STATE_IDEAS } from "../../shared/templates.ts";
+import { isTerrain } from "../../shared/terrain.ts";
 import type { Job, Take } from "../../shared/types.ts";
 import { patch, post } from "../api.ts";
+import { moveParts } from "../commands.tsx";
 import { remember } from "../remarks.ts";
 import type { Session } from "../session.ts";
 import { activeJobs, attempt, choices, followLive, jobs, liveOf, project, setChoices, state } from "../state.ts";
@@ -31,10 +34,21 @@ export const AskPanel = (props: { session: Session }) => {
     const [a, b] = scope() === "clip" && e.clip() ? [e.clip()!.from, e.clip()!.to] : e.range();
     return Array.from({ length: b - a + 1 }, (_, i) => a + i);
   };
+  const ideas = () => (e.meta()?.kind === "interface" ? STATE_IDEAS : CLIP_IDEAS);
+  const ready = () => ideas().find((c) => c.name === idea()) ?? ideas()[0];
   const clip = () => (idea() === "own"
     ? { name: ownName().trim().replace(/\s+/g, "-") || "new", loop: "loop" as const, ms: 110, frames: own().split("\n").map((l) => l.trim()).filter(Boolean) }
-    : CLIP_IDEAS.find((c) => c.name === idea())!);
-  const change = () => { if (wish().trim()) void ask.send("edit", { instructions: wish(), frames: chosen() }).then((ok) => { if (ok) setWish(""); }); };
+    : ready());
+  /* backgrounds and things in parts are drawn layer by layer */
+  const kind = () => e.meta()?.kind;
+  const layers = createMemo(() => (kind() === "background" || kind() === "boss" ? (e.doc()?.layers.filter((l) => !l.guide) ?? []) : []));
+  const [only, setOnly] = createSignal("");
+  const layer = () => (layers().some((l) => l.name === only()) ? { layer: only() } : {});
+  const worn = () => !!e.doc() && isOutfit(e.doc()!);
+  const blocks = () => !!e.doc() && isTerrain(e.doc()!);
+  const [each, setEach] = createSignal(true);
+  const fit = () => (worn() && !each() ? { fit: "program" as const } : {});
+  const change = () => { if (wish().trim()) void ask.send("edit", { instructions: wish(), frames: chosen(), ...layer() }).then((ok) => { if (ok) setWish(""); }); };
   const blank = () => e.blank() && !ask.take();
   return (
     <div class="stack">
@@ -42,9 +56,10 @@ export const AskPanel = (props: { session: Session }) => {
         <textarea rows={2} placeholder="A worn iron pickaxe with an oak handle" value={e.meta()?.brief ?? ""} onChange={(ev) => void attempt(() => patch("/sprites", { ids: [e.id], patch: { brief: ev.currentTarget.value } }))} />
       </Field>
       <Show when={!blank()} fallback={
-        <button type="button" class="primary" disabled={!choices().length} onClick={() => void ask.send("draw", { instructions: wish() })}><Icon name="spark" /> Draw it</button>
+        <button type="button" class="primary" disabled={!choices().length} onClick={() => void ask.send("draw", { instructions: wish(), ...fit() })}><Icon name="spark" /> Draw it</button>
       }>
         <Show when={ask.take()}>{(t) => <div class="from-take"><SpriteView doc={fromWire(t().doc)} box={40} /><span>Starts from the take by {t().label}</span><IconButton icon="close" label="Start from the current drawing instead" onClick={() => ask.setTake(undefined)} /></div>}</Show>
+        <Show when={layers().length > 1}><Field label="Layer"><select value={layer().layer ?? ""} onChange={(ev) => setOnly(ev.currentTarget.value)}><option value="">All of them</option><For each={layers()}>{(l) => <option value={l.name} selected={l.name === only()}>{l.name}</option>}</For></select></Field></Show>
         <Field label="Change">
           <textarea class="wish" rows={3} placeholder="The hat is too tall. More contrast on the coat." value={wish()} onInput={(ev) => setWish(ev.currentTarget.value)} onKeyDown={(ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) change(); }} />
         </Field>
@@ -54,9 +69,14 @@ export const AskPanel = (props: { session: Session }) => {
           <button type="button" aria-pressed={marking() ? "true" : "false"} title="Point at what is wrong, or draw around it (R)" onClick={() => setMarking(!marking())}><Icon name="remark" /> Point at it</button>
         </div>
         <div class="row">
-          <button type="button" class="link" title="From nothing, with the same frames" onClick={() => { ask.setTake(undefined); void ask.send("draw", { instructions: wish() }); }}>Draw it again from nothing</button>
+          <button type="button" class="link" title="From nothing, with the same frames" onClick={() => { ask.setTake(undefined); void ask.send("draw", { instructions: wish(), ...layer(), ...fit() }); }}>{layer().layer ? `Draw ${layer().layer} again from nothing` : "Draw it again from nothing"}</button>
         </div>
       </Show>
+      <Show when={worn()}>
+        <Show when={frames() > 1}><Check checked={each()} onChange={setEach}>A model corrects every frame<small>When it is drawn from nothing. Without it a program carries the outfit along.</small></Check></Show>
+        <button type="button" disabled={!!e.peek()} title="After the one who wears it was changed or got new movements" onClick={() => void e.refit()}>Fetch the body again</button>
+      </Show>
+      <Show when={kind() === "boss" && !blank()}><button type="button" disabled={!!e.peek()} onClick={() => moveParts(props.session)}>Move the parts…</button></Show>
       <details>
         <summary>Model, variants, references</summary>
         <div class="stack">
@@ -69,12 +89,12 @@ export const AskPanel = (props: { session: Session }) => {
         </div>
       </details>
       <Show when={!state.credentials.length}><p class="callout">No model is connected yet. <a href="#/models">Connect one</a>.</p></Show>
-      <Show when={!blank()}>
+      <Show when={!blank() && !worn() && kind() !== "background" && kind() !== "boss" && !blocks()}>
         <section class="stack">
           <h3>Add an animation</h3>
           <div class="row">
-            <select class="grow" aria-label="Animation" value={idea()} onChange={(ev) => setIdea(ev.currentTarget.value)}>
-              <For each={CLIP_IDEAS}>{(c) => <option value={c.name} selected={c.name === idea()}>{c.name}, {plural(c.frames.length, "frame")}</option>}</For>
+            <select class="grow" aria-label="Animation" value={idea() === "own" ? "own" : ready().name} onChange={(ev) => setIdea(ev.currentTarget.value)}>
+              <For each={ideas()}>{(c) => <option value={c.name} selected={idea() !== "own" && c.name === ready().name}>{c.name}, {plural(c.frames.length, "frame")}</option>}</For>
               <option value="own" selected={idea() === "own"}>Describe my own…</option>
             </select>
             <button type="button" disabled={!clip().frames.length || !choices().length} onClick={() => void ask.send("animate", { clips: [clip()], frames: [ask.take() ? 0 : e.frame()], instructions: wish() })}>Add</button>
@@ -223,7 +243,7 @@ export const ChecksPanel = (props: { session: Session }) => {
   });
   return (
     <div class="stack">
-      <Show when={e.findings().length} fallback={<p class="muted">No problems found. Checked: palette, contrast, pixel size, loose pixels, height, balance, ground line, reach of limbs, repeats, jumps and torn rows.</p>}>
+      <Show when={e.findings().length} fallback={<p class="muted">No problems found. Checked: palette, contrast, pixel size, loose pixels, height, balance, ground line, reach of limbs, repeats, jumps and torn rows; how blocks and layers continue, and whether an outfit sits on its body.</p>}>
         <ul class="findings">
           <For each={e.findings()}>
             {(f) => (
