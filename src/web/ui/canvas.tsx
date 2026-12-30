@@ -7,7 +7,8 @@ import { project } from "../state.ts";
 import { surface } from "../surfaces.ts";
 import { onClock, pictureOf } from "../view.tsx";
 import { taken } from "./parts.tsx";
-import { type EditorState, movedCel, withCel, withColor } from "./editor-state.ts";
+import { movedCel, withCel, withColor } from "../../shared/edit.ts";
+import type { EditorState } from "./editor-state.ts";
 import { alike, holds, type Join, joinTo, lassoed, type Selection } from "./selection.ts";
 import { type Backdrop, set, type Tool, ui } from "./tools.ts";
 

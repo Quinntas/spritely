@@ -1,15 +1,18 @@
 import { uid } from "../shared/doc.ts";
-import { DEFAULT_URLS, type Effort, type ModelInfo, PROVIDER_LABELS, PROVIDER_MODELS, type ProviderId } from "../shared/models.ts";
+import { DEFAULT_URLS, type Effort, type ModelInfo, MAX_PARALLEL, PROVIDER_LABELS, PROVIDER_MODELS, type ProviderId, usualParallel } from "../shared/models.ts";
 import type { Credential } from "../shared/types.ts";
-import { db, NotFound } from "./db.ts";
+import { db, dropSetting, getSetting, NotFound, setSetting } from "./db.ts";
 import { type ChatGptTokens, Disconnected, needsRefresh, refreshChatGpt, revokeChatGpt } from "./oauth.ts";
 import { open, seal } from "./vault.ts";
 
 type Row = Record<string, any>;
 
+/* a setting and no column, so that an older Spritely can still open the same data */
+const parallelKey = (id: string) => `parallel:${id}`;
+
 const toCredential = (r: Row): Credential => ({
   id: r.id, provider: r.provider, label: r.label, ...(r.base_url ? { baseUrl: r.base_url } : {}), model: r.model,
-  ...(r.effort ? { effort: r.effort } : {}), isDefault: !!r.is_default, models: JSON.parse(r.models), ...(r.needs_reconnect ? { needsReconnect: true } : {}),
+  ...(r.effort ? { effort: r.effort } : {}), parallel: Number(getSetting(parallelKey(r.id))) || usualParallel(r.provider), isDefault: !!r.is_default, models: JSON.parse(r.models), ...(r.needs_reconnect ? { needsReconnect: true } : {}),
 });
 
 export const listCredentials = (): Credential[] => db.query<Row, []>("select * from credentials order by is_default desc, created_at").all().map(toCredential);
@@ -32,10 +35,11 @@ export const createCredential = (input: { provider: ProviderId; label?: string; 
 
 export const patchCredential = (
   id: string,
-  patch: { label?: string; baseUrl?: string; model?: string; effort?: Effort | null; secret?: string; isDefault?: boolean; models?: ModelInfo[]; needsReconnect?: boolean },
+  patch: { label?: string; baseUrl?: string; model?: string; effort?: Effort | null; parallel?: number; secret?: string; isDefault?: boolean; models?: ModelInfo[]; needsReconnect?: boolean },
 ): Credential => {
   const r = row(id);
   if (patch.isDefault) db.run("update credentials set is_default = 0");
+  if (patch.parallel !== undefined) setSetting(parallelKey(id), String(Math.min(MAX_PARALLEL, Math.max(1, Math.round(patch.parallel) || 1))));
   db.query("update credentials set label = ?, base_url = ?, model = ?, effort = ?, secret = ?, is_default = ?, models = ?, needs_reconnect = ? where id = ?").run(
     patch.label ?? r.label, patch.baseUrl === undefined ? r.base_url : patch.baseUrl || null, patch.model ?? r.model,
     patch.effort === undefined ? r.effort : patch.effort, patch.secret ? seal(patch.secret) : r.secret,
@@ -49,6 +53,7 @@ export const deleteCredential = async (id: string): Promise<void> => {
   const r = row(id);
   if (r.provider === "chatgpt" && r.secret) await revokeChatGpt(JSON.parse(open(r.secret))).catch(() => {});
   db.query("delete from credentials where id = ?").run(id);
+  dropSetting(parallelKey(id));
   if (r.is_default) db.run("update credentials set is_default = 1 where id = (select id from credentials order by created_at limit 1)");
 };
 

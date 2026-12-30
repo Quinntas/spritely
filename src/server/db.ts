@@ -74,6 +74,8 @@ const must = <T>(value: T | null | undefined, what: string): T => {
 export const getSetting = (key: string): string | undefined => db.query<{ value: string }, [string]>("select value from settings where key = ?").get(key)?.value;
 export const setSetting = (key: string, value: string): void => void db.query("insert into settings values (?,?) on conflict(key) do update set value = excluded.value").run(key, value);
 
+export const dropSetting = (key: string): void => void db.query("delete from settings where key = ?").run(key);
+
 /* ---- projects ---- */
 
 const toProject = (r: Row): Project => ({
@@ -97,9 +99,10 @@ export const saveProject = db.transaction((p: Project): Project => {
   return p;
 });
 
+export const DEFAULT_STYLE = "Side view pixel art. Crisp single pixels, light from the upper left, a very dark tone of the thing itself as its outline.";
 export const createProject = (name: string, over: Partial<Project> = {}): Project =>
   saveProject({
-    style: "Side view pixel art. Crisp single pixels, light from the upper left, a very dark tone of the thing itself as its outline.",
+    style: DEFAULT_STYLE,
     rules: [], palette: DEFAULT_PALETTE as Ramp[], lock: true, tile: 16, figure: 0, folder: "", exportDir: "", exportDirs: {}, ...over, id: uid(), name, createdAt: now(),
   });
 

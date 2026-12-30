@@ -7,7 +7,7 @@ import { dialog as windowOpen, exportPath, importFiles, projectSettings, show } 
 import { go } from "../route.ts";
 import { attempt, project, state } from "../state.ts";
 import { wholeScale } from "../view.tsx";
-import { readSheet } from "./import-dialog.tsx";
+import { readSheet } from "../../shared/importing.ts";
 import { Dialog, Icon, IconButton, plural, taken } from "./parts.tsx";
 import { popup } from "./popup.tsx";
 

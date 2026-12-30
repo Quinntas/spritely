@@ -1,7 +1,8 @@
 /** Small windows that menus open. */
 import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { SpriteKind } from "../../shared/checks.ts";
-import { type Clip, fromWire, type LoopMode, MAX_SIDE, resizeDoc } from "../../shared/doc.ts";
+import { type Clip, fromWire, type LoopMode, MAX_SIDE } from "../../shared/doc.ts";
+import { setCanvas } from "../../shared/edit.ts";
 import { nameOfColor, paletteColors } from "../../shared/palette.ts";
 import type { SpriteFull } from "../../shared/types.ts";
 import { get, patch, post } from "../api.ts";
@@ -39,10 +40,7 @@ export const Details = (props: { editor: EditorState; onClose: () => void }) => 
   const [middle, setMiddle] = createSignal(start.pivot.x);
   const meta = (what: object) => void attempt(() => patch("/sprites", { ids: [e.id], patch: what }));
   const done = () => {
-    let next = doc();
-    const [w, h] = size();
-    /* the drawing stays on its ground line and in the middle */
-    if (w !== next.w || h !== next.h) next = resizeDoc(next, w, h, Math.floor((w - next.w) / 2), h - next.h);
+    let next = setCanvas(doc(), ...size());
     const pivot = { x: middle() === doc().pivot.x ? next.pivot.x : middle(), y: ground() === doc().pivot.y ? next.pivot.y : ground() };
     if (pivot.x !== next.pivot.x || pivot.y !== next.pivot.y) next = { ...next, pivot };
     e.commit(next);

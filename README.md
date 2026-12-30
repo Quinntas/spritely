@@ -104,6 +104,24 @@ Open **Model → Connected models**. Use a subscription or a key; you can connec
 
 When a plan reaches its limit, its drawings wait and carry on by themselves. Finished frames are kept.
 
+**Drawings at the same time** is set for each connection, from 1 to 10. It is 3 unless you change it, and 1 for Ollama. In Sprite Forge it counts for each agent, so 3 means three with Codex and three with Antigravity. More is quicker and reaches a plan's limit sooner.
+
+## Let your agents use Spritely
+
+An agent that works on your game, such as Claude Code or Codex, can do in Spritely what you can: have sprites drawn, look at them, draw on them, choose takes, export. It reaches Spritely over the Model Context Protocol (MCP), and only from this computer. Spritely has to be running.
+
+```sh
+claude mcp add --transport http --scope user spritely http://127.0.0.1:4400/mcp
+codex mcp add spritely --url http://127.0.0.1:4400/mcp
+```
+
+The desktop app has another port, usually 4410. **Model → Connected models** shows these lines with the right one. For an agent that can only start programs, give it `bun <folder of spritely>/scripts/mcp.ts`; it finds the running Spritely, or takes its address from `SPRITELY_URL`.
+
+- **The look comes first.** An agent can't have anything drawn for a project whose style and palette nobody has set. It is told so, and sets them with `configure_project`.
+- **It uses your allowance.** Every drawing an agent asks for counts like your own. `configure_generation` sets the model and how many drawings run at the same time.
+- **Changes can be taken back.** What an agent draws or changes itself leaves the version before under **File → Versions**. Deleting sprites or projects can't be undone, and an export replaces files of the same name; these tools are marked as destructive, so that an agent can ask you first.
+- **Keys stay with you.** No tool shows or takes keys or sign-ins.
+
 ## How it works
 
 1. **Look**: describe the style once, and set the palette, the size of a block and the height of people. All of it goes into every request. Reference pictures and approved sprites can go along as examples.
@@ -193,10 +211,10 @@ Models other than Sprite Forge write plain text, one command per line, so any la
 | Folder | Contents |
 | --- | --- |
 | `src/shared` | sprites, commands, checks, remarks, palettes, in-betweens, sheets |
-| `src/server` | Bun server, SQLite, accounts, queue, export; `agents.ts` starts Codex, Antigravity and Claude Code, `forge.ts` runs a drawing with them |
+| `src/server` | Bun server, SQLite, accounts, queue, export; `mcp.ts` has the tools for other agents, `agents.ts` starts Codex, Antigravity and Claude Code, `forge.ts` runs a drawing with them |
 | `forge` | what Sprite Forge's agents work with: the skills of Agent Sprite Forge (MIT), the brief, the delivery |
 | `src/web` | SolidJS 2 page: `commands.tsx` has all menus and keys, `session.ts` the open sprites, `ui/marking.tsx` the remarks |
-| `scripts` | development server, building the desktop app, the values in `DESIGN.md` |
+| `scripts` | development server, the tools over standard input and output (`mcp.ts`), building the desktop app, the values in `DESIGN.md` |
 | `desktop` | the desktop app: starts the server and shows its page in a window |
 | `tests` | `bun test tests`; no account needed |
 

@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { version } from "../../package.json";
 import type { SpriteKind } from "../shared/checks.ts";
 import { type DocWire, fromWire, MAX_SIDE, newDoc } from "../shared/doc.ts";
-import { PROVIDERS, type ProviderId } from "../shared/models.ts";
+import { MAX_PARALLEL, PROVIDERS, type ProviderId } from "../shared/models.ts";
 import { destinationOf, fullPath } from "../shared/places.ts";
-import { normalizeHex, parsePalette, type Ramp } from "../shared/palette.ts";
+import { DEFAULT_PALETTE, normalizeHex, parsePalette, type Ramp } from "../shared/palette.ts";
 import { readRemarks } from "../shared/remarks.ts";
 import { type Credential, DEFAULT_EXPORT, type ExportOptions, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
 import { publish, subscribe } from "./bus.ts";
@@ -16,6 +18,7 @@ import { listFiles, listFolders, settle, textFile, wholeFile } from "./files.ts"
 import * as jobs from "./jobs.ts";
 import { readModels } from "./llm.ts";
 import { lockData } from "./lock.ts";
+import { agentTools } from "./mcp.ts";
 import { finishChatGpt, finishOpenRouter, startChatGpt, startOpenRouter } from "./oauth.ts";
 
 const PORT = Number(process.env.PORT ?? 4400);
@@ -55,8 +58,12 @@ const announce = (id: string) => { const sprite = store.getMeta(id); publish({ t
 /* ---- projects ---- */
 
 on("GET /state", () => ({ projects: store.listProjects(), credentials: credentials.listCredentials() }));
+/** Whether somebody decided how this project looks. Agents have to, before they may have anything drawn. */
+const lookKey = (id: string) => `look:${id}`;
+const looksSet = (p: Project): boolean => !!store.getSetting(lookKey(p.id)) || p.style !== store.DEFAULT_STYLE || JSON.stringify(p.palette) !== JSON.stringify(DEFAULT_PALETTE);
+const noteLook = (id: string, change: Partial<Project>) => { if (change.style?.trim() || change.palette?.length) store.setSetting(lookKey(id), "set"); };
 on("GET /projects/:id", ({ params: [id] }) => ({
-  project: store.getProject(id), sprites: store.listSprites(id), jobs: store.listJobs(id), references: store.listReferences(id),
+  project: store.getProject(id), configured: looksSet(store.getProject(id)), sprites: store.listSprites(id), jobs: store.listJobs(id), references: store.listReferences(id),
 }));
 
 const projectPatch = (b: any): Partial<Project> => ({
@@ -73,7 +80,10 @@ const projectPatch = (b: any): Partial<Project> => ({
 });
 on("POST /projects", async ({ body }) => {
   const { folder, exportDir, exportDirs } = await settle({ folder: "", exportDir: "", exportDirs: {}, ...projectPatch(body) } as Project);
-  return store.createProject(str(body.name, 80).trim() || "Untitled", { ...projectPatch(body), folder, exportDir, exportDirs });
+  const made = store.createProject(str(body.name, 80).trim() || "Untitled", { ...projectPatch(body), folder, exportDir, exportDirs });
+  noteLook(made.id, projectPatch(body));
+  publish({ type: "project", project: made });
+  return made;
 });
 /** Checks every sprite again, a few at a time so that the server stays quick meanwhile. */
 const rechecking = new Map<string, number>();
@@ -92,6 +102,7 @@ on("PATCH /projects/:id", async ({ params: [id], body }) => {
   const before = store.getProject(id);
   const places = placed === undefined ? {} : await settle({ ...before, ...change }, before).then(({ folder, exportDir, exportDirs }) => ({ folder, exportDir, exportDirs }));
   const project = store.saveProject({ ...store.getProject(id), ...change, ...places });
+  noteLook(id, change);
   publish({ type: "project", project });
   if (body.palette !== undefined || body.lock !== undefined || body.figure !== undefined)
     recheckAll(project.id);
@@ -100,6 +111,8 @@ on("PATCH /projects/:id", async ({ params: [id], body }) => {
 on("DELETE /projects/:id", ({ params: [id] }) => {
   for (const s of store.listSprites(id)) jobs.forgetSprite(s.id);
   store.deleteProject(id);
+  store.dropSetting(lookKey(id));
+  publish({ type: "project-removed", id });
   if (!store.listProjects().length) store.createProject("My game");
   return { projects: store.listProjects() };
 });
@@ -245,6 +258,7 @@ on("PATCH /takes/:id", ({ params: [id], body }) => {
 
 /* ---- jobs ---- */
 
+on("GET /jobs", ({ url }) => (url.searchParams.get("ids") ?? "").split(",").filter(Boolean).map(store.getJob));
 on("POST /jobs", ({ body }) => queue(ids(body), body));
 on("POST /jobs/cancel", ({ body }) => ids(body).map(jobs.cancel));
 on("POST /jobs/retry", ({ body }) => { jobs.retry(ids(body), body.choice); return {}; });
@@ -256,16 +270,27 @@ on("GET /jobs/:id/live", ({ params: [id] }) => jobs.liveState(id) ?? null);
 on("POST /references", ({ body }) => {
   const png = Buffer.from(str(body.png, 12_000_000), "base64");
   if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) throw new Bad("That is not a picture");
-  return store.createReference({
+  const made = store.createReference({
     projectId: store.getProject(str(body.projectId)).id, name: str(body.name, 80) || "Reference", note: str(body.note, 1000), always: !!body.always,
     w: png.readUInt32BE(16), h: png.readUInt32BE(20),
   }, png);
+  publish({ type: "references", projectId: made.projectId });
+  return made;
 });
-on("PATCH /references/:id", ({ params: [id], body }) => store.patchReference(id, {
-  ...(body.name !== undefined ? { name: str(body.name, 80) } : {}), ...(body.note !== undefined ? { note: str(body.note, 1000) } : {}),
-  ...(body.always !== undefined ? { always: !!body.always } : {}),
-}));
-on("DELETE /references/:id", ({ params: [id] }) => { store.deleteReference(id); return {}; });
+on("PATCH /references/:id", ({ params: [id], body }) => {
+  const saved = store.patchReference(id, {
+    ...(body.name !== undefined ? { name: str(body.name, 80) } : {}), ...(body.note !== undefined ? { note: str(body.note, 1000) } : {}),
+    ...(body.always !== undefined ? { always: !!body.always } : {}),
+  });
+  publish({ type: "references", projectId: saved.projectId });
+  return saved;
+});
+on("DELETE /references/:id", ({ params: [id] }) => {
+  const { projectId } = store.getReference(id);
+  store.deleteReference(id);
+  publish({ type: "references", projectId });
+  return {};
+});
 on("GET /references/:id/png", ({ params: [id] }) =>
   new Response(new Uint8Array(store.referencePng(id)), { headers: { "content-type": "image/png", "cache-control": "private, max-age=31536000, immutable" } }));
 
@@ -331,9 +356,10 @@ on("PATCH /credentials/:id", ({ params: [id], body }) => {
   const saved = credentials.patchCredential(id, {
     ...(body.label !== undefined ? { label: str(body.label, 60) } : {}), ...(body.model !== undefined ? { model: str(body.model, 120).trim() } : {}),
     ...(body.effort !== undefined ? { effort: body.effort || null } : {}), ...(body.secret ? { secret: str(body.secret, 500).trim() } : {}),
-    ...(body.isDefault ? { isDefault: true } : {}),
+    ...(body.isDefault ? { isDefault: true } : {}), ...(body.parallel !== undefined ? { parallel: int(body.parallel, 1, MAX_PARALLEL, 1) } : {}),
   });
   changed();
+  if (body.parallel !== undefined) jobs.pump();
   if (body.secret) jobs.wake(id);
   return saved;
 });
@@ -438,6 +464,25 @@ const page = async (url: URL): Promise<Response> => {
 
 const fail = (status: number, message: string) => Response.json({ error: message }, { status });
 
+const api = async (request: Request, url = new URL(request.url)): Promise<Response> => {
+  for (const [method, pattern, handler] of routes) {
+    const match = method === request.method ? pattern.exec(url.pathname) : null;
+    if (!match) continue;
+    try {
+      const body = method === "GET" || method === "DELETE" ? {} : ((await request.json().catch(() => undefined)) ?? {});
+      const result = await handler({ params: match.slice(1), body, url, request });
+      return result instanceof Response ? result : Response.json(result ?? null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return fail(error instanceof store.NotFound ? 404 : error instanceof store.Conflict ? 409 : 400, message);
+    }
+  }
+  return fail(404, "Unknown address");
+};
+
+/** Other agents on this computer work through the same addresses as the page. */
+const agents = createMcpHandler(() => agentTools((path, init) => api(new Request(`http://127.0.0.1/api${path}`, init)), version));
+
 export const server = Bun.serve({
   hostname: "127.0.0.1",
   port: PORT,
@@ -445,22 +490,12 @@ export const server = Bun.serve({
   async fetch(request, self) {
     const url = new URL(request.url);
     if (!trusted(request)) return fail(403, "Open Spritely at http://127.0.0.1");
+    /* waiting for a drawing takes as long as the agent asked for */
+    if (url.pathname === "/mcp") { self.timeout(request, 0); return agents.fetch(request); }
     if (!url.pathname.startsWith("/api/")) return page(url);
     if (url.pathname === "/api/events") { self.timeout(request, 0); return events(request); }
     self.timeout(request, 120);
-    for (const [method, pattern, handler] of routes) {
-      const match = method === request.method ? pattern.exec(url.pathname) : null;
-      if (!match) continue;
-      try {
-        const body = method === "GET" || method === "DELETE" ? {} : ((await request.json().catch(() => undefined)) ?? {});
-        const result = await handler({ params: match.slice(1), body, url, request });
-        return result instanceof Response ? result : Response.json(result ?? null);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return fail(error instanceof store.NotFound ? 404 : error instanceof store.Conflict ? 409 : 400, message);
-      }
-    }
-    return fail(404, "Unknown address");
+    return api(request, url);
   },
 });
 

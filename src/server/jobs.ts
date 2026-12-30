@@ -44,7 +44,6 @@ const labelOf = ({ credentialId, model }: ModelChoice): string => {
 /** What a limit stops: the connection, or in Sprite Forge only the agent that reached it. */
 const laneOf = ({ credentialId, model }: ModelChoice): string => (isForge(credentialId) ? `${credentialId}/${partsOf(model).agent.id}` : credentialId);
 
-const PER_CONNECTION = 3;
 /** Frames one request draws at most; more in one answer gets sloppy. */
 const FRAMES_PER_STEP = 8;
 
@@ -122,7 +121,8 @@ export const resume = (): void => {
   pump();
 };
 
-const pump = (): void => {
+/** Starts what may start now. */
+export const pump = (): void => {
   clearTimeout(timer);
   const now = Date.now();
   let nextWake = Number.POSITIVE_INFINITY;
@@ -147,7 +147,7 @@ const pump = (): void => {
       continue;
     }
     /* after a limit, one job tests the water before the others follow */
-    const most = stop ? 1 : credential.provider === "ollama" ? 1 : PER_CONNECTION;
+    const most = stop ? 1 : credential.parallel;
     if ((busy.get(id) ?? 0) >= most) {
       if (job.status !== "queued") put({ ...job, status: "queued", error: undefined, retryAt: undefined });
       continue;
