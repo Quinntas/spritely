@@ -6,7 +6,7 @@
 import { artOf, contentBox, type Box, flatten, playOrder, shiftClips, type SpriteDoc } from "./doc.ts";
 import { chromaOf, labOf, nameOfColor, nearestColor, paletteColors, type Ramp } from "./palette.ts";
 import { borderFits } from "./staging.ts";
-import { isTerrain, layTerrain, SAMPLE_MAP } from "./terrain.ts";
+import { isTerrain, layTerrain, sampleOf } from "./terrain.ts";
 
 export type SpriteKind = "character" | "creature" | "item" | "prop" | "tile" | "effect" | "outfit" | "background" | "boss" | "interface";
 
@@ -148,6 +148,27 @@ export const runChecks = (whole: SpriteDoc, context: CheckContext): Finding[] =>
       out.push({ code: "few-tones", severity: "warn", text: `Only ${colors.length} colours: shapes this size need shading to have volume.` });
     if (pixels > 90 && colors.length >= 5 && Math.max(...colors.map(chromaOf)) < 0.03)
       out.push({ code: "grey", severity: "warn", text: "Every colour is nearly grey." });
+  }
+
+  if (doc.font) {
+    /* dots are single pixels here, and no letter moves */
+    const seen = new Map<string, number>(), again: number[] = [], alike: string[] = [], pictureOf = new Map<string, string>();
+    doc.frames.forEach((f, i) => {
+      if (!f.char) return;
+      if (seen.has(f.char)) again.push(i);
+      seen.set(f.char, i);
+      const b = boxes[i];
+      if (!b || !/[\p{L}\p{N}]/u.test(f.char)) return;
+      const key = `${b.y0} ${Array.from({ length: b.y1 - b.y0 }, (_, y) => pictures[i].subarray((b.y0 + y) * w + b.x0, (b.y0 + y) * w + b.x1).join()).join(";")}`;
+      const twin = pictureOf.get(key);
+      if (twin && twin !== f.char) alike.push(`${twin} and ${f.char}`);
+      pictureOf.set(key, f.char);
+    });
+    const nameless = doc.frames.flatMap((f, i) => (f.char || !boxes[i] ? [] : [i]));
+    if (alike.length) out.push({ code: "alike", severity: "error", text: `These look exactly the same: ${alike.slice(0, 6).join(", ")}.` });
+    if (again.length) out.push({ code: "twice", severity: "warn", frames: again, text: `${list(again)} show${again.length > 1 ? "" : "s"} a character the font has already; the first one is used.` });
+    if (nameless.length) out.push({ code: "nameless", severity: "warn", frames: nameless, text: `${list(nameless)}: say which character it is, or no game can write it.` });
+    return out;
   }
 
   /* pixels */
@@ -334,7 +355,7 @@ const bandSeam = (px: Uint8Array, doc: SpriteDoc, from: number, to: number, acro
 const seamAcross = (px: Uint8Array, doc: SpriteDoc) => bandSeam(px, doc, 0, doc.w, true);
 /** Steps between neighbouring blocks of a piece of ground, against those inside of blocks. */
 const terrainSeam = (doc: SpriteDoc): number => {
-  const map = layTerrain(doc, SAMPLE_MAP);
+  const map = layTerrain(doc, sampleOf(doc));
   const gap = gapsOf(doc);
   let [seam, seams, inside, insides] = [0, 0, 0, 0];
   for (let y = 0; y < map.h; y++) for (let x = 0; x < map.w; x++) {

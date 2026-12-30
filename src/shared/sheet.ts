@@ -1,6 +1,7 @@
 /** Where every frame lies on an exported picture, and the data file that says so. */
 import { type SpriteDoc } from "./doc.ts";
-import { fullBlocks, isTerrain, SIDES, terrainLookup } from "./terrain.ts";
+import { isFont, lettersOf } from "./font.ts";
+import { fullBlocks, isShaped, isTerrain, LOWER, shapeTable, SIDES, terrainLookup } from "./terrain.ts";
 
 export type SheetLayout = "clips" | "strip" | "grid";
 
@@ -60,6 +61,7 @@ export const sheetData = (
   const many = entries.length > 1;
   const terrains: Record<string, object> = {};
   const slices: object[] = [];
+  const fonts: Record<string, object> = {};
   let base = 0;
   for (const { name, doc, place } of entries) {
     doc.frames.forEach((frame, i) => {
@@ -72,6 +74,8 @@ export const sheetData = (
         sourceSize: { w: doc.w * scale, h: doc.h * scale },
         duration: frame.ms,
         ...(frame.mask === undefined ? {} : { mask: frame.mask }),
+        ...(frame.shape ? { shape: frame.shape } : {}),
+        ...(frame.char ? { char: frame.char } : {}),
         ...(Object.keys(frame.anchors).length
           ? { anchors: Object.fromEntries(Object.entries(frame.anchors).map(([k, a]) => [k, { ...a, x: a.x * scale, y: a.y * scale }])) }
           : {}),
@@ -86,7 +90,18 @@ export const sheetData = (
         ...(clip.loop === "once" ? { repeat: "1" } : {}),
       });
     if (isTerrain(doc))
-      terrains[name] = { tile: { w: doc.w * scale, h: doc.h * scale }, sides: SIDES, frames: terrainLookup(doc).map((i) => base + i), full: fullBlocks(doc).map((i) => base + i) };
+      terrains[name] = {
+        tile: { w: doc.w * scale, h: doc.h * scale }, sides: SIDES, frames: terrainLookup(doc).map((i) => base + i), full: fullBlocks(doc).map((i) => base + i),
+        ...(isShaped(doc) ? { lower: LOWER, shapes: Object.fromEntries(Object.entries(shapeTable(doc)).map(([shape, { fills, frames }]) => [shape, { fills, frames: Object.fromEntries(Object.entries(frames).map(([m, i]) => [m, base + i])) }])) } : {}),
+      };
+    if (isFont(doc)) {
+      const { space, line } = doc.font!;
+      fonts[name] = {
+        line: line * scale, base: (doc.pivot.y + 1) * scale, space: space * scale,
+        /* x, y, w and h are within the frame; `left` is from the pen to them, `advance` to the next letter */
+        letters: Object.fromEntries(lettersOf(doc).map((l) => [l.char, { frame: base + l.frame, x: l.x * scale, y: l.y * scale, w: l.w * scale, h: l.h * scale, left: l.left * scale, advance: l.advance * scale }])),
+      };
+    }
     if (doc.border) {
       const { left, top, right, bottom } = doc.border;
       slices.push({
@@ -108,6 +123,7 @@ export const sheetData = (
       frameTags: tags,
       ...(slices.length ? { slices } : {}),
       ...(Object.keys(terrains).length ? { terrains } : {}),
+      ...(Object.keys(fonts).length ? { fonts } : {}),
       ...(layers?.length ? { layers } : {}),
       pivots: Object.fromEntries(entries.map(({ name, doc }) => [name, { x: doc.pivot.x * scale, y: doc.pivot.y * scale }])),
     },

@@ -1,7 +1,7 @@
 /** Layers as rows, frames as columns, tags above them. */
 import { createEffect, createMemo, For, Show, untrack } from "solid-js";
 import { contentBox, type SpriteDoc } from "../../shared/doc.ts";
-import { betweenFrames, durationDialog, frameMenu, layerDialog, layerMenu, newTag, tagDialog } from "../commands.tsx";
+import { betweenFrames, charDialog, durationDialog, frameMenu, layerDialog, layerMenu, newTag, tagDialog } from "../commands.tsx";
 import type { Session } from "../session.ts";
 import { SpriteView } from "../view.tsx";
 import { IconButton } from "./parts.tsx";
@@ -60,6 +60,8 @@ export const Timeline = (props: { session: Session }) => {
     const stop = () => { from = undefined; removeEventListener("pointermove", move); removeEventListener("pointerup", stop); removeEventListener("pointercancel", stop); };
     addEventListener("pointermove", move); addEventListener("pointerup", stop); addEventListener("pointercancel", stop);
   };
+  const font = () => !!e.shown()?.font;
+  const char = (n: number) => e.shown()?.frames[n]?.char;
   const context = (n: number) => (ev: MouseEvent) => { if (!chosen(n)) e.setFrame(n); menuAt(ev, frameMenu(s)); };
   return (
     <section class={["timeline", { thumbs: ui.thumbs }]} aria-label="Timeline">
@@ -71,7 +73,9 @@ export const Timeline = (props: { session: Session }) => {
         <button type="button" disabled={locked()} onClick={e.duplicate} title="A new frame like this one (Alt+N)">New frame</button>
         <button type="button" disabled={locked() || e.following() === undefined} onClick={() => betweenFrames(s)} title="Frames between this one and the next (Alt+I)">In-between</button>
         <button type="button" disabled={locked()} onClick={() => newTag(s)} title="A tag over the chosen frames, such as walk (F2)">Tag</button>
-        <button type="button" class="duration" disabled={locked()} onClick={() => durationDialog(s)} title="How long it stands (P)">{e.shown()?.frames[e.frame()]?.ms ?? 100} ms</button>
+        <Show when={font()} fallback={<button type="button" class="duration" disabled={locked()} onClick={() => durationDialog(s)} title="How long it stands (P)">{e.shown()?.frames[e.frame()]?.ms ?? 100} ms</button>}>
+          <button type="button" disabled={locked()} onClick={() => charDialog(s)} title="Which character this frame shows">Shows {char(e.frame()) ?? "nothing"}</button>
+        </Show>
         <IconButton icon="trash" label="Remove frame (Alt+C)" disabled={locked() || count() < 2} onClick={e.removeFrames} />
         <span class="spacer" />
         <IconButton icon="more" label="More for frames" onClick={(ev) => menuAt(ev, frameMenu(s))} />
@@ -93,9 +97,9 @@ export const Timeline = (props: { session: Session }) => {
           <div class="numbers">
             <For each={numbers()}>
               {(n) => (
-                <button type="button" class={["number-cell", { on: n === e.frame(), chosen: chosen(n) }]} data-frame={n} aria-label={`Frame ${n}`} aria-current={n === e.frame() ? "true" : undefined}
-                  onPointerDown={press(n, undefined)} onClick={(ev) => { if (!ev.detail) e.setFrame(n, ev.shiftKey); }} onDblClick={() => !locked() && durationDialog(s)} onContextMenu={context(n)}>
-                  <Show when={ui.thumbs}><SpriteView doc={e.shown()} frame={n} box={40} /></Show><span>{n}</span>
+                <button type="button" class={["number-cell", { on: n === e.frame(), chosen: chosen(n) }]} data-frame={n} aria-label={`Frame ${n}${char(n) ? `, ${char(n)}` : ""}`} aria-current={n === e.frame() ? "true" : undefined}
+                  onPointerDown={press(n, undefined)} onClick={(ev) => { if (!ev.detail) e.setFrame(n, ev.shiftKey); }} onDblClick={() => !locked() && (font() ? charDialog : durationDialog)(s)} onContextMenu={context(n)}>
+                  <Show when={ui.thumbs}><SpriteView doc={e.shown()} frame={n} box={40} /></Show><span>{char(n) ?? n}</span>
                 </button>
               )}
             </For>

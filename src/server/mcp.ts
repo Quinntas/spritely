@@ -7,6 +7,7 @@ import * as z from "zod";
 import { applyFix, runChecks, type SpriteKind } from "../shared/checks.ts";
 import { blankFrame, cloneFrame, colorWords, type DocWire, fromWire, isBlank, MAX_FRAMES, MAX_SIDE, newDoc, type SpriteDoc, toWire } from "../shared/doc.ts";
 import * as edit from "../shared/edit.ts";
+import { FONT, isFont, makeFont, sampleText, writeText } from "../shared/font.ts";
 import { cutSprites, readSheet, type Source } from "../shared/importing.ts";
 import { effortsFor, MAX_PARALLEL } from "../shared/models.ts";
 import { guideOf, isOutfit, refit } from "../shared/outfit.ts";
@@ -18,7 +19,8 @@ import type { Remark } from "../shared/remarks.ts";
 import { encodeFrames, encodeKeys, Painter } from "../shared/script.ts";
 import { borderFits, staged } from "../shared/staging.ts";
 import { CLIP_IDEAS, LAYERS, PLANS, STATE_IDEAS, planFrames, usualPlan, usualSize } from "../shared/templates.ts";
-import { layTerrain, type Laid, makeTerrain, MASKS, SAMPLE_MAP, TERRAIN } from "../shared/terrain.ts";
+import { layTerrain, type Laid, makeTerrain, MASKS, sampleOf, TERRAIN } from "../shared/terrain.ts";
+import { ACCENTS, BASIC, CAPITAL } from "../shared/typeface.ts";
 import type { Credential, FileList, ForgeStatus, Job, JobKind, JobParams, ModelChoice, Project, Reference, SpriteFull, SpriteMeta, Take } from "../shared/types.ts";
 import { blankPicture, contactSheet, decodePng, encodePng, paint } from "./png.ts";
 
@@ -37,7 +39,7 @@ The usual way:
 4. wait_for_drawings, again and again until all are over. How many run at the same time is set with configure_generation.
 5. view_sprite to look at the result. The first drawing of a sprite is put in place; later ones are takes that wait for decide_take.
 6. request_drawings for changes and animations, or draw_pixels and edit_sprite to do it yourself.
-7. For a whole game: draw repeating tiles and cut every edge and corner from them with make_blocks; clothes and armour are kind "outfit" with the \`wearer\`; backgrounds that scroll in layers are kind "background"; huge creatures are kind "boss", drawn in parts that move_parts animates; panels, buttons and bars are kind "interface".
+7. For a whole game: draw repeating tiles and cut every edge and corner from them with make_blocks, on request with slopes and half blocks; clothes and armour are kind "outfit" with the \`wearer\`; backgrounds that scroll in layers are kind "background"; huge creatures are kind "boss", drawn in parts that move_parts animates; panels, buttons and bars are kind "interface"; make_font makes the letters.
 8. Something that should not look like the rest, such as an alien in a medieval game, gets a \`look\` of its own: what is different, its colours, its references. The project stays as it is.
 9. export_sprites writes files into the game's folder and replaces those of the same name.
 
@@ -83,7 +85,7 @@ const change = z.object({
   do: z.enum([
     "add_frame", "duplicate_frames", "remove_frames", "move_frame", "set_duration", "in_between", "nudge", "turn",
     "set_clip", "remove_clip", "add_layer", "rename_layer", "show_layer", "hide_layer", "move_layer", "merge_layer_down", "remove_layer",
-    "set_layer", "recolor", "outline", "resize_canvas", "set_pivot", "set_border", "set_anchor", "remove_anchor", "fix",
+    "set_layer", "recolor", "outline", "resize_canvas", "set_pivot", "set_border", "set_anchor", "remove_anchor", "set_character", "fix",
   ]),
   from: whole(0, MAX_FRAMES - 1).optional().describe("First frame it is for; left out, all of them"),
   to: whole(0, MAX_FRAMES - 1).optional().describe("Last frame, included; left out, the same as `from`. For move_frame the new place, for in_between the frame it leads to"),
@@ -97,6 +99,7 @@ const change = z.object({
   scroll: z.number().min(0).max(4).optional().describe("set_layer, backgrounds: pixels it moves when the view moves one"),
   on: z.string().optional().describe("set_layer, things in parts: the part that carries it; x and y are the point it turns around"),
   border: whole(0, 256).optional().describe("set_border, interface: pixels at each side that stay when it is stretched; 0 for none"),
+  character: z.string().max(8).optional().describe("set_character, fonts: the one the frame `from` shows; empty for none"),
   direction: z.enum(["up", "down"]).optional().describe("move_layer"),
   how: z.enum(["across", "down", "half", "left", "right"]).optional().describe("turn: mirror across or down, or turn"),
   color: z.string().optional().describe("outline, recolor: the colour to replace; #rrggbb or a tone such as oak3"),
@@ -188,6 +191,10 @@ const changed = (doc: SpriteDoc, c: Change, p: Project, kind: SpriteKind): Sprit
     }
     case "set_anchor": return withAnchor({ x: need(c.x, "`x`"), y: need(c.y, "`y`"), ...(c.angle === undefined ? {} : { angle: c.angle }) });
     case "remove_anchor": return withAnchor();
+    case "set_character": {
+      if (!isFont(doc)) throw new Error("Only the frames of a font show characters");
+      return edit.setChar(doc, need(c.from, "which frame, with `from`"), need(c.character, "the `character`"));
+    }
     case "fix": {
       /* one repair moves frames or colours, so what is left is measured again */
       const next = fromWire(toWire(doc));
@@ -279,8 +286,10 @@ export const agentTools = (send: Send, version: string): McpServer => {
     drawing: j.id, sprite: j.spriteId, name: j.spriteName, kind: j.kind, model: j.modelLabel, status: j.status, ...(j.error ? { error: j.error } : {}), ...(j.takeId ? { take: j.takeId } : {}),
     ...(j.retryAt ? { tries_again_in_seconds: Math.max(0, Math.round((j.retryAt - Date.now()) / 1000)) } : {}), ...(j.startedAt ? { seconds: Math.round(((j.endedAt ?? Date.now()) - j.startedAt) / 1000) } : {}),
   });
+  /** Signs in a row; the place of each is its frame, and a frame without one is a space. */
+  const aboutFont = (doc: SpriteDoc) => (doc.font ? { font: { between_letters: doc.font.gap, space: doc.font.space, line_height: doc.font.line, baseline: doc.pivot.y }, characters: doc.frames.map((f) => f.char ?? " ").join("") } : {});
   const aboutDoc = (doc: SpriteDoc) => ({
-    size: `${doc.w}x${doc.h}`, frames: doc.frames.length, durations: doc.frames.map((f) => f.ms), clips: doc.clips, layers: doc.layers.map((l) => ({ name: l.name, ...(l.hidden ? { hidden: true } : {}), ...(l.guide ? { only_a_guide: true } : {}), ...(l.shows ? { shows: l.shows } : {}), ...(l.scroll === undefined ? {} : { scroll: l.scroll }), ...(l.on ? { on: l.on } : {}), ...(l.joint ? { joint: l.joint } : {}) })), pivot: doc.pivot, ...(doc.border ? { border: doc.border } : {}), colors: doc.colors.length,
+    size: `${doc.w}x${doc.h}`, frames: doc.frames.length, ...(doc.font ? aboutFont(doc) : { durations: doc.frames.map((f) => f.ms) }), clips: doc.clips, layers: doc.layers.map((l) => ({ name: l.name, ...(l.hidden ? { hidden: true } : {}), ...(l.guide ? { only_a_guide: true } : {}), ...(l.shows ? { shows: l.shows } : {}), ...(l.scroll === undefined ? {} : { scroll: l.scroll }), ...(l.on ? { on: l.on } : {}), ...(l.joint ? { joint: l.joint } : {}) })), pivot: doc.pivot, ...(doc.border ? { border: doc.border } : {}), colors: doc.colors.length,
     anchors: doc.frames.flatMap((f, frame) => Object.entries(f.anchors).map(([name, a]) => ({ frame, name, ...a }))),
   });
   const checked = (doc: SpriteDoc, kind: SpriteKind, p: Project) => runChecks(doc, { kind, ramps: p.palette, lock: p.lock, figure: p.figure }).map((f) => (f.fix ? `${f.text} (fix: ${f.fix})` : f.text));
@@ -412,12 +421,23 @@ export const agentTools = (send: Send, version: string): McpServer => {
     fill: z.string().describe("Id of the tile that is the material"), edge: z.string().optional().describe("Id of a tile that grows on its edges, such as grass; left out, edges are lit and shaded"),
     beside: z.string().optional().describe("Id of a tile that lies beside it instead of nothing, such as stone beside earth"), grows: z.enum(["around", "top"]).default(TERRAIN.grows),
     depth: whole(0, 24).default(TERRAIN.depth).describe("Pixels the edge goes in"), rough: whole(0, 8).default(TERRAIN.rough).describe("How uneven the outline is; 0 is straight"), outline: z.boolean().default(TERRAIN.outline),
-    inner_corners: z.boolean().default(TERRAIN.corners).describe(`Without them ${MASKS.sides.length} blocks`), name: z.string().max(80).optional(), folder: z.string().max(120).optional(),
+    inner_corners: z.boolean().default(TERRAIN.corners).describe(`Without them ${MASKS.sides.length} blocks`), slopes: z.boolean().default(TERRAIN.slopes).describe("Also slopes on the ground and under ceilings, half blocks, and what lies beside those; about three times as many blocks"), name: z.string().max(80).optional(), folder: z.string().max(120).optional(),
   }, async (i) => {
     const [fill, edge, under] = await Promise.all([i.fill, i.edge, i.beside].map((id) => (id ? spriteOf(id) : undefined)));
-    const doc = makeTerrain({ fill: fill!.doc, edge: edge?.doc, under: under?.doc, grows: i.grows, depth: i.depth, rough: i.rough, outline: i.outline, corners: i.inner_corners, ramps: fill!.project.palette });
+    const doc = makeTerrain({ fill: fill!.doc, edge: edge?.doc, under: under?.doc, grows: i.grows, depth: i.depth, rough: i.rough, outline: i.outline, corners: i.inner_corners, slopes: i.slopes, ramps: fill!.project.palette });
     const made = await ask<SpriteMeta>("POST", "/sprites", { projectId: fill!.full.projectId, name: i.name ?? `${fill!.full.name} blocks`, folder: i.folder ?? fill!.full.folder, kind: "tile", look: fill!.full.look, doc: toWire(doc) });
-    return [laidPicture(layTerrain(doc, SAMPLE_MAP, under?.doc), doc), say(aboutSprite(made))];
+    return [laidPicture(layTerrain(doc, sampleOf(doc), under?.doc), doc), say(aboutSprite(made))];
+  });
+  tool("make_font", WRITES, `Makes a pixel font without a model: ${BASIC.length} characters of ASCII and ${ACCENTS.length} accented letters and signs, one frame each. The export adds a BMFont file (.fnt) that game engines read. A model can restyle it afterwards with request_drawings.`, {
+    project, name: z.string().max(80).optional(), folder: z.string().max(120).optional(),
+    size: whole(1, 3).default(FONT.size).describe("1, 2 or 3: capital letters 7, 14 or 21 pixels high"), bold: z.boolean().default(FONT.bold).describe("From size 2 on"), accents: z.boolean().default(FONT.accents),
+    color: z.string().describe("#rrggbb or a tone of the palette such as gold3"), outline: z.string().optional().describe("Its colour; left out, none"), shadow: z.string().optional().describe("Its colour; left out, none"), shade: z.boolean().default(FONT.shade).describe("Lighter at the top, darker at the bottom"),
+    sample: z.string().max(200).optional().describe("Text the returned picture shows"),
+  }, async (i) => {
+    const p = await projectOf(i.project), color = (c?: string) => (c ? colorOf(c, p.palette) : undefined);
+    const doc = makeFont({ size: i.size, bold: i.bold, accents: i.accents, shade: i.shade, color: color(i.color)!, outline: color(i.outline), shadow: color(i.shadow), ramps: p.palette });
+    const made = await ask<SpriteMeta>("POST", "/sprites", { projectId: p.id, name: i.name ?? `Font ${i.size * CAPITAL}`, folder: i.folder ?? "", kind: "interface", doc: toWire(doc) });
+    return [laidPicture(writeText(doc, i.sample?.trim() ? i.sample : sampleText(doc)), doc), say({ ...aboutSprite(made), ...aboutFont(doc) })];
   });
   tool("refit_outfit", WRITES, "Puts an outfit on its wearer as that is drawn now, after the wearer was changed or got new animations. New frames get the outfit carried over from the first one.", { sprite }, async (i) => {
     const { full, doc, project: p } = await spriteOf(i.sprite);

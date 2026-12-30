@@ -2,6 +2,7 @@
 import { createSignal, flush, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { SpriteKind } from "../shared/checks.ts";
+import { isFont } from "../shared/font.ts";
 import { isOutfit } from "../shared/outfit.ts";
 import { partsOf } from "../shared/parts.ts";
 import type { Project } from "../shared/types.ts";
@@ -18,6 +19,7 @@ import { ExportPathDialog, ProjectDialog } from "./ui/project.tsx";
 import { DrawDialog } from "./ui/draw-dialog.tsx";
 import { LookDialog } from "./ui/own-look.tsx";
 import { ExportDialog } from "./ui/export-dialog.tsx";
+import { CharDialog, FontDialog } from "./ui/font.tsx";
 import { ImportDialog } from "./ui/import-dialog.tsx";
 import { stage } from "./ui/canvas.tsx";
 import { MotionDialog, TerrainDialog } from "./ui/world.tsx";
@@ -41,6 +43,7 @@ export const newSprites = () => show((close) => <DrawDialog onClose={close} />);
 /** The same window, set for one kind; `wearer` is who gets an outfit. */
 export const drawKind = (kind: SpriteKind, wearer?: string) => show((close) => <DrawDialog kind={kind} wearer={wearer} onClose={close} />);
 export const newBlocks = (fill?: string) => show((close) => <TerrainDialog fill={fill} onClose={close} />);
+export const newFont = () => show((close) => <FontDialog onClose={close} />);
 export const ownLook = (ids: string[]) => show((close) => <LookDialog ids={ids} onClose={close} />);
 export const moveParts = (s: Session) => show((close) => <MotionDialog editor={s.editor} onClose={close} />);
 export const newProject = () => show((close) => <ProjectDialog onClose={close} onMade={async (p: Project) => { await openProject(p.id); go("#/look"); }} />);
@@ -54,6 +57,8 @@ export const tagDialog = (s: Session, clip = s.editor.clip()) => { if (clip) sho
 export const newTag = (s: Session) => { const made = s.editor.makeClip(); flush(); const clip = s.editor.doc()?.clips.find((c) => c.name === made.name); if (clip) tagDialog(s, clip); };
 export const layerDialog = (s: Session, at = s.editor.layer()) => show((close) => <LayerDialog editor={s.editor} at={at} onClose={close} />);
 export const durationDialog = (s: Session) => show((close) => <DurationDialog editor={s.editor} onClose={close} />);
+/** Which character a frame of a font shows. */
+export const charDialog = (s: Session) => show((close) => <CharDialog editor={s.editor} onClose={close} />);
 export const recolorDialog = (s: Session, from?: string) => show((close) => <RecolorDialog editor={s.editor} from={from} onClose={close} />);
 export const detailsDialog = (s: Session) => show((close) => <Details editor={s.editor} onClose={close} />);
 const exportOne = (s: Session) => void s.editor.save().then(() => exportSprites([s.id]));
@@ -80,7 +85,9 @@ export const frameMenu = (s: Session): Entry[] => {
   const e = s.editor;
   const total = () => e.shown()?.frames.length ?? 1;
   const taken = !!e.peek() || !e.doc();
+  const font = !!e.doc() && isFont(e.doc()!);
   return [
+    ...(font ? [{ label: "Which character…", run: () => charDialog(s), off: taken }, "-" as const] : []),
     { label: "New frame, like this one", keys: "Alt+N", run: e.duplicate, off: taken },
     { label: "New empty frame", keys: "Alt+B", run: e.addFrame, off: taken },
     { label: "Frames in between…", keys: "Alt+I", run: () => betweenFrames(s), off: taken || e.following() === undefined },
@@ -133,6 +140,7 @@ export const menus = (): Menu[] => {
     { label: "File", items: [
       { label: "New sprites…", keys: "Alt+Shift+N", run: newSprites },
       { label: "New blocks with edges and corners…", run: () => newBlocks(meta?.id) },
+      { label: "New pixel font…", run: newFont },
       { label: "Import pictures…", keys: "Ctrl+O", run: chooseFiles },
       "-",
       { label: "Export…", keys: "Ctrl+E", run: () => exportOne(s!), off: !ready },

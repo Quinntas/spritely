@@ -1,6 +1,7 @@
 /** Drawings as a game puts them together: backgrounds that scroll in layers, frames of any size, ground out of blocks. */
 import { flatten, type SpriteDoc } from "./doc.ts";
-import { isTerrain, type Laid, layTerrain, SAMPLE_MAP } from "./terrain.ts";
+import { isFont, sampleText, writeText } from "./font.ts";
+import { isTerrain, type Laid, layTerrain, sampleOf } from "./terrain.ts";
 
 /** Sizes that stay as they are at each side when a panel is stretched; what lies between repeats. */
 export interface Border { left: number; top: number; right: number; bottom: number }
@@ -35,7 +36,8 @@ export const scrolled = (doc: SpriteDoc, frame: number, x: number, w = doc.w): L
 
 /** How a game would show this, where that is more than its frames; `at` is what the view has moved. */
 export const staged = (doc: SpriteDoc, frame: number, at = 0): Laid | undefined => {
-  if (isTerrain(doc)) return layTerrain(doc, SAMPLE_MAP);
+  if (isTerrain(doc)) return layTerrain(doc, sampleOf(doc));
+  if (isFont(doc)) return writeText(doc, sampleText(doc));
   if (isBackground(doc)) return scrolled(doc, Math.min(frame, doc.frames.length - 1), at);
   if (!doc.border) return undefined;
   /* the drawing itself, wide, high and large, side by side */

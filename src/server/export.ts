@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { zipSync } from "fflate";
 import { GIFEncoder } from "gifenc";
 import { artOf, colorWords, contentBox, flatten, playOrder, type SpriteDoc } from "../shared/doc.ts";
+import { fontFile, isFont } from "../shared/font.ts";
 import { hexToRgb, type Ramp } from "../shared/palette.ts";
 import { encodeFrames, encodeKeys } from "../shared/script.ts";
 import { packRects, planSheet, sheetData } from "../shared/sheet.ts";
@@ -71,6 +72,10 @@ export const buildExport = (entries: readonly Entry[], options: ExportOptions, a
         name: l.name, image: layerFile(i).slice(path.length - name.length), ...(l.scroll === undefined ? {} : { scroll: l.scroll }), ...(l.joint ? { joint: { x: l.joint.x * scale, y: l.joint.y * scale } } : {}), ...(l.on ? { on: l.on } : {}),
       })) : undefined));
     }
+    if (isFont(doc) && options.sheet && options.data) {
+      const at = new Map(plan.cells.map((c) => [c.frame, { x: c.x * scale, y: c.y * scale, ox: 0, oy: 0 }]));
+      files[`${path}.fnt`] = text(fontFile(doc, name, `${name}.png`, plan, scale, (i) => at.get(i)!));
+    }
     if (apart || (options.layers && doc.layers.length > 1)) doc.layers.forEach((_, i) => { files[layerFile(i)] = sheet(doc, options, i); });
     if (options.frames)
       doc.frames.forEach((_, i) => {
@@ -112,15 +117,14 @@ export const buildExport = (entries: readonly Entry[], options: ExportOptions, a
     const picture = blankPicture(pack.w * scale, pack.h * scale);
     cells.forEach((c, i) => paint(picture, c.px, c.w, c.h, c.words, pack.at[i].x * scale, pack.at[i].y * scale, scale));
     files[`${atlasName}.png`] = encodePng(picture);
+    const placeOf = (n: number) => (i: number) => {
+      const { cell, ox, oy } = placed[n][i];
+      const { w, h } = cells[cell];
+      return { x: pack.at[cell].x * scale, y: pack.at[cell].y * scale, w: w * scale, h: h * scale, ox: ox * scale, oy: oy * scale };
+    };
+    named.forEach(({ path, name, doc }, n) => { if (isFont(doc)) files[`${atlasName}.${path.replaceAll("/", "-")}.fnt`] = text(fontFile(doc, name, `${atlasName}.png`, pack, scale, placeOf(n))); });
     files[`${atlasName}.json`] = json(sheetData(
-      named.map(({ path, doc }, n) => ({
-        name: path, doc,
-        place: (i: number) => {
-          const { cell, ox, oy } = placed[n][i];
-          const { w, h } = cells[cell];
-          return { x: pack.at[cell].x * scale, y: pack.at[cell].y * scale, w: w * scale, h: h * scale, ox: ox * scale, oy: oy * scale };
-        },
-      })),
+      named.map(({ path, doc }, n) => ({ name: path, doc, place: placeOf(n) })),
       `${atlasName}.png`, pack, scale,
     ));
   }
