@@ -4,12 +4,11 @@
  * everything that did not change.
  */
 import { createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
-import {
-  blankFrame, type Clip, clipAt, cloneFrame, compactColors, cloneDoc, type DocWire, flatten, type Frame, fromWire, isBlank, MAX_COLORS, MAX_FRAMES, shiftClips, type SpriteDoc, toWire, uid,
-} from "../../shared/doc.ts";
+import { blankFrame, type Clip, clipAt, cloneFrame, type DocWire, flatten, type Frame, fromWire, isBlank, type SpriteDoc, toWire } from "../../shared/doc.ts";
+import * as edit from "../../shared/edit.ts";
+import { type Piece, TURNS, withCel, withColor, withFrame } from "../../shared/edit.ts";
 import { runChecks, type Finding } from "../../shared/checks.ts";
 import { paletteColors } from "../../shared/palette.ts";
-import { tweenFrames } from "../../shared/tween.ts";
 import type { Job, SpriteFull, SpriteMeta } from "../../shared/types.ts";
 import { ApiError, get, post, put } from "../api.ts";
 import { keepDoc, project, setState, state, toast } from "../state.ts";
@@ -18,48 +17,6 @@ import { openDock, set, ui } from "./tools.ts";
 
 interface Clipboard { x: number; y: number; w: number; h: number; mask?: Uint8Array; px: (string | undefined)[] }
 let clipboard: Clipboard | undefined;
-
-export const withFrame = (doc: SpriteDoc, index: number, change: (frame: Frame) => Frame): SpriteDoc =>
-  ({ ...doc, frames: doc.frames.map((f, i) => (i === index ? change(f) : f)) });
-export const withCel = (doc: SpriteDoc, frame: number, layer: number, cel: Uint8Array): SpriteDoc =>
-  withFrame(doc, frame, (f) => ({ ...f, cels: f.cels.map((c, i) => (i === layer ? cel : c)) }));
-/** The document with a colour in it, and its number; clear is 0. */
-export const withColor = (doc: SpriteDoc, hex: string): [SpriteDoc, number] => {
-  if (!hex) return [doc, 0];
-  const at = doc.colors.indexOf(hex);
-  if (at >= 0) return [doc, at + 1];
-  if (doc.colors.length >= MAX_COLORS) {
-    /* unused colours make room */
-    const copy = cloneDoc(doc);
-    compactColors(copy);
-    if (copy.colors.length >= MAX_COLORS) return [doc, 1];
-    return withColor(copy, hex);
-  }
-  return [{ ...doc, colors: [...doc.colors, hex] }, doc.colors.length + 1];
-};
-export const movedCel = (cel: Uint8Array, w: number, h: number, dx: number, dy: number): Uint8Array => {
-  const out = new Uint8Array(cel.length);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const X = x - dx, Y = y - dy;
-    if (X >= 0 && Y >= 0 && X < w && Y < h) out[y * w + x] = cel[Y * w + X];
-  }
-  return out;
-};
-
-interface Piece { px: Uint8Array; mask: Uint8Array; w: number; h: number }
-/** Every pixel of a piece from another place in it. */
-const turned = (p: Piece, w: number, h: number, from: (x: number, y: number) => number): Piece => {
-  const px = new Uint8Array(w * h), mask = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = from(x, y); px[y * w + x] = p.px[i]; mask[y * w + x] = p.mask[i]; }
-  return { px, mask, w, h };
-};
-export const TURNS = {
-  across: (p: Piece) => turned(p, p.w, p.h, (x, y) => y * p.w + p.w - 1 - x),
-  down: (p: Piece) => turned(p, p.w, p.h, (x, y) => (p.h - 1 - y) * p.w + x),
-  half: (p: Piece) => turned(p, p.w, p.h, (x, y) => p.w * p.h - 1 - (y * p.w + x)),
-  right: (p: Piece) => turned(p, p.h, p.w, (x, y) => (p.h - 1 - x) * p.w + y),
-  left: (p: Piece) => turned(p, p.h, p.w, (x, y) => x * p.w + p.w - 1 - y),
-};
 
 export const createEditor = (id: string) => {
   const [doc, setDocRaw] = createSignal<SpriteDoc | undefined>(undefined);
@@ -330,14 +287,11 @@ export const createEditor = (id: string) => {
 
   /* ---- frames ---- */
 
-  const insert = (at: number, frames: Frame[], clips = shiftClips(now().clips, at, frames.length)) => {
-    const d = now();
-    if (d.frames.length + frames.length > MAX_FRAMES) return toast(`A sprite has ${MAX_FRAMES} frames at most`, { bad: true });
-    commit({ ...d, frames: [...d.frames.slice(0, at), ...frames, ...d.frames.slice(at)], clips });
-    setFrame(at);
+  /** Does what may be refused, such as one frame too many, and says why. */
+  const tried = (change: (d: SpriteDoc) => SpriteDoc): boolean => {
+    try { commit(change(now())); return true; } catch (error) { toast(error instanceof Error ? error.message : String(error)); return false; }
   };
-  /** Clips after new frames were put behind frame `after`; the clip they follow takes them in. */
-  const grown = (after: number, count: number) => shiftClips(now().clips, after + 1, count).map((c) => (c.to === after ? { ...c, to: c.to + count } : c));
+  const insert = (after: number, frames: Frame[]) => { if (tried((d) => edit.insertFrames(d, after, frames))) setFrame(after + 1); };
 
   const editor = {
     /** A stroke is under way, so nothing may be laid over the drawing. */
@@ -357,52 +311,28 @@ export const createEditor = (id: string) => {
       return n + 1 < d.frames.length ? n + 1 : undefined;
     },
 
-    addFrame: () => insert(frame() + 1, [blankFrame(now(), now().frames[frame()].ms)], grown(frame(), 1)),
-    duplicate: () => { const [a, b] = range(); insert(b + 1, now().frames.slice(a, b + 1).map((f) => cloneFrame(f)), grown(b, b - a + 1)); },
-    removeFrames: () => {
-      const d = now();
-      const [a, b] = range();
-      if (b - a + 1 >= d.frames.length) return toast("A sprite keeps at least one frame");
-      commit({ ...d, frames: d.frames.filter((_, i) => i < a || i > b), clips: shiftClips(d.clips, a, a - b - 1) });
-      setFrame(Math.min(a, now().frames.length - 1));
-    },
+    addFrame: () => insert(frame(), [blankFrame(now(), now().frames[frame()].ms)]),
+    duplicate: () => { const [a, b] = range(); insert(b, now().frames.slice(a, b + 1).map((f) => cloneFrame(f))); },
+    removeFrames: () => { const [a, b] = range(); if (tried((d) => edit.removeFrames(d, a, b))) setFrame(Math.min(a, now().frames.length - 1)); },
     moveFrame: (by: 1 | -1) => {
-      const d = now();
-      const from = frame();
-      const to = from + by;
-      if (to < 0 || to >= d.frames.length) return;
-      const frames = [...d.frames];
-      [frames[from], frames[to]] = [frames[to], frames[from]];
-      commit({ ...d, frames });
+      const to = frame() + by;
+      if (to < 0 || to >= now().frames.length) return;
+      commit(edit.moveFrame(now(), frame(), to));
       setFrame(to);
     },
-    setMs: (ms: number) => { const [a, b] = range(); const d = now(); commit({ ...d, frames: d.frames.map((f, i) => (i >= a && i <= b ? { ...f, ms } : f)) }); },
+    setMs: (ms: number) => commit(edit.setDuration(now(), ...range(), ms)),
     /** Puts `count` computed drawings between this frame and the next of its clip. */
-    tween: (from: number, to: number, count: number) => {
-      const d = now();
-      const added = tweenFrames(d, from, to, count);
-      const each = Math.max(20, Math.round(d.frames[from].ms / (count + 1)));
-      for (const f of added) f.ms = each;
-      const frames = d.frames.map((f, i) => (i === from ? { ...f, ms: each } : f));
-      commit({ ...d, frames: [...frames.slice(0, from + 1), ...added, ...frames.slice(from + 1)], clips: grown(from, count) });
-      setFrame(from + 1);
-    },
+    tween: (from: number, to: number, count: number) => { if (tried((d) => edit.addBetween(d, from, to, count))) setFrame(from + 1); },
     /** Moves whole frames, all layers and points with them. */
-    nudge: (dx: number, dy: number) => {
-      const d = now();
-      const [a, b] = range();
-      commit({ ...d, frames: d.frames.map((f, i) => (i < a || i > b ? f : { ...f, cels: f.cels.map((c) => movedCel(c, d.w, d.h, dx, dy)), anchors: Object.fromEntries(Object.entries(f.anchors).map(([k, v]) => [k, { ...v, x: v.x + dx, y: v.y + dy }])) })) });
-    },
+    nudge: (dx: number, dy: number) => commit(edit.nudge(now(), ...range(), dx, dy)),
     makeClip: (): Clip => {
       const d = now();
       const [a, b] = range();
       const names = new Set(d.clips.map((c) => c.name));
       let name = "clip";
       for (let i = 2; names.has(name); i++) name = `clip ${i}`;
-      /* a frame is in one clip: those in the way give way */
-      const others = d.clips.flatMap((c) => (c.to < a || c.from > b ? [c] : c.from < a ? [{ ...c, to: a - 1 }] : c.to > b ? [{ ...c, from: b + 1 }] : []));
       const made: Clip = { name, from: a, to: b, loop: "loop" };
-      commit({ ...d, clips: [...others, made].sort((x, y) => x.from - y.from) });
+      commit(edit.addClip(d, made));
       return made;
     },
     setClip: (old: Clip, next: Clip | undefined) => { const d = now(); commit({ ...d, clips: d.clips.flatMap((c) => (c === old ? (next ? [next] : []) : [c])) }); },
@@ -416,58 +346,22 @@ export const createEditor = (id: string) => {
     },
 
     /* ---- layers ---- */
-    addLayer: () => {
-      const d = now();
-      const at = layer() + 1;
-      commit({ ...d, layers: [...d.layers.slice(0, at), { id: uid(), name: `layer ${d.layers.length + 1}` }, ...d.layers.slice(at)], frames: d.frames.map((f) => ({ ...f, cels: [...f.cels.slice(0, at), new Uint8Array(d.w * d.h), ...f.cels.slice(at)] })) });
-      setLayer(at);
-    },
-    changeLayer: (at: number, what: { name?: string; hidden?: boolean }) => { const d = now(); commit({ ...d, layers: d.layers.map((l, i) => (i === at ? { ...l, ...what } : l)) }); },
-    removeLayer: (at: number) => {
-      const d = now();
-      if (d.layers.length < 2) return;
-      commit({ ...d, layers: d.layers.filter((_, i) => i !== at), frames: d.frames.map((f) => ({ ...f, cels: f.cels.filter((_, i) => i !== at) })) });
-    },
+    addLayer: () => { const at = layer() + 1; commit(edit.addLayer(now(), at)); setLayer(at); },
+    changeLayer: (at: number, what: { name?: string; hidden?: boolean }) => commit(edit.changeLayer(now(), at, what)),
+    removeLayer: (at: number) => { if (now().layers.length > 1) commit(edit.removeLayer(now(), at)); },
     swapLayer: (at: number, by: 1 | -1) => {
-      const d = now();
       const to = at + by;
-      if (to < 0 || to >= d.layers.length) return;
-      const swap = <T,>(list: T[]) => { const l = [...list]; [l[at], l[to]] = [l[to], l[at]]; return l; };
-      commit({ ...d, layers: swap(d.layers), frames: d.frames.map((f) => ({ ...f, cels: swap(f.cels) })) });
+      if (to < 0 || to >= now().layers.length) return;
+      commit(edit.swapLayers(now(), at, to));
       setLayer(to);
     },
-    mergeDown: (at: number) => {
-      const d = now();
-      if (at < 1) return;
-      commit({
-        ...d, layers: d.layers.filter((_, i) => i !== at),
-        frames: d.frames.map((f) => ({ ...f, cels: f.cels.flatMap((c, i) => (i === at ? [] : i === at - 1 ? [c.map((v, p) => f.cels[at][p] || v)] : [c])) })),
-      });
-      setLayer(at - 1);
-    },
+    mergeDown: (at: number) => { if (at < 1) return; commit(edit.mergeDown(now(), at)); setLayer(at - 1); },
 
     /* ---- colours ---- */
     /** One colour for another in every frame. */
-    recolor: (from: string, to: string) => {
-      const d = now();
-      const a = d.colors.indexOf(from);
-      if (a < 0 || from === to) return;
-      const [e, b] = withColor(d, to);
-      if (e !== d && b) return commit({ ...d, colors: d.colors.map((c) => (c === from ? to : c)) });
-      commit({ ...d, frames: d.frames.map((f) => ({ ...f, cels: f.cels.map((c) => (c.includes(a + 1) ? c.map((v) => (v === a + 1 ? b : v)) : c)) })) });
-    },
+    recolor: (from: string, to: string) => commit(edit.recolor(now(), from, to)),
     /** A line of the chosen colour around what is on this layer. */
-    outline: (hex: string) => {
-      const [d, value] = withColor(now(), hex);
-      if (!value) return;
-      const [a, b] = range();
-      const around = (c: Uint8Array) => c.map((v, i) => {
-        if (v) return v;
-        const x = i % d.w;
-        return (x > 0 && c[i - 1]) || (x < d.w - 1 && c[i + 1]) || c[i - d.w] || c[i + d.w] ? value : 0;
-      });
-      commit({ ...d, frames: d.frames.map((f, i) => (i < a || i > b ? f : { ...f, cels: f.cels.map((c, l) => (l === layer() ? around(c) : c)) })) });
-    },
+    outline: (hex: string) => commit(edit.outline(now(), ...range(), layer(), hex)),
     colorAt: (x: number, y: number): string | undefined => { const d = shown()!; return x < 0 || y < 0 || x >= d.w || y >= d.h ? undefined : d.colors[flatten(d, Math.min(frame(), d.frames.length - 1))[y * d.w + x] - 1]; },
     async ask(body: object): Promise<Job[]> { await save(); return post<Job[]>("/jobs", { ids: [id], ...body }); },
     openTab: openDock,

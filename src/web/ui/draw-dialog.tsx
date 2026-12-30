@@ -2,7 +2,7 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { SpriteKind } from "../../shared/checks.ts";
 import { MAX_SIDE } from "../../shared/doc.ts";
-import { PLANS, planFrames } from "../../shared/templates.ts";
+import { PLANS, planFrames, usualPlan, usualSize as sizeFor } from "../../shared/templates.ts";
 import { post } from "../api.ts";
 import { attempt, choices, folders, project, setChoices, state, toast } from "../state.ts";
 import { Dialog, Field, ModelPicker, NumberInput, plural } from "./parts.tsx";
@@ -10,21 +10,7 @@ import { ReferencePicker } from "./references.tsx";
 
 export const KIND_LABELS: Record<SpriteKind, string> = { character: "Person", creature: "Creature", item: "Item", prop: "Object", tile: "Tile", effect: "Effect" };
 
-/** Canvas that fits a kind in this project's scale. */
-const usualSize = (kind: SpriteKind): [number, number] => {
-  const p = project();
-  const figure = p?.figure || 26;
-  const tile = p?.tile || 16;
-  const round = (n: number) => Math.ceil(n / 8) * 8;
-  switch (kind) {
-    case "character": return [round(figure * 1.4), round(figure * 1.4)];
-    case "creature": return [round(figure * 1.4), round(figure * 1.2)];
-    case "tile": return [tile, tile];
-    case "prop": return [round(figure * 1.4), round(figure * 1.4)];
-    case "effect": return [32, 32];
-    default: return [Math.max(16, tile), Math.max(16, tile)];
-  }
-};
+const usualSize = (kind: SpriteKind) => sizeFor(kind, project());
 
 export const parseLines = (text: string): { name: string; brief: string }[] =>
   text.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
@@ -53,7 +39,7 @@ export const DrawDialog = (props: { onClose: () => void }) => {
   const changeKind = (k: SpriteKind) => {
     setKind(k);
     setSize(usualSize(k));
-    setPlan(k === "character" ? "idle-walk" : k === "creature" ? "creature" : k === "effect" ? "loop4" : k === "tile" ? "tile" : "single");
+    setPlan(usualPlan(k));
   };
 
   const submit = (draw: boolean) => {

@@ -26,32 +26,63 @@ export const encodePng = ({ w, h, rgba }: Picture): Uint8Array => {
   ]));
 };
 
-/** Reads what forge/deliver.py writes: eight bits a channel with alpha, not interlaced. */
+/** Values a pixel has in each colour type of PNG: grey, colour, palette, grey with alpha, colour with alpha. */
+const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+/** Reads a PNG of any colour type, unless it is interlaced. */
 export const decodePng = (file: Uint8Array, most = 1024): Picture => {
   const bytes = Buffer.from(file.buffer, file.byteOffset, file.length);
   if (bytes.length < 33 || bytes.readUInt32BE(0) !== 0x89504e47) throw new Error("That is not a PNG");
   const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
-  if (bytes[24] !== 8 || bytes[25] !== 6 || bytes[28] !== 0) throw new Error("That PNG isn't plain RGBA");
+  const [depth, type] = [bytes[24], bytes[25]];
+  const channels = CHANNELS[type];
+  if (!channels || ![1, 2, 4, 8, 16].includes(depth)) throw new Error("That PNG can't be read");
+  if (bytes[28] !== 0) throw new Error("That PNG is interlaced; save it without");
   if (w < 1 || h < 1 || w > most || h > most) throw new Error(`That picture is ${w}x${h}; ${most} is the most`);
   const data: Buffer[] = [];
+  let colors = bytes.subarray(0, 0), clear = bytes.subarray(0, 0);
   for (let at = 8; at + 12 <= bytes.length;) {
     const length = bytes.readUInt32BE(at);
-    if (bytes.toString("latin1", at + 4, at + 8) === "IDAT") data.push(bytes.subarray(at + 8, at + 8 + length));
+    const name = bytes.toString("latin1", at + 4, at + 8), body = bytes.subarray(at + 8, at + 8 + length);
+    if (name === "IDAT") data.push(body);
+    else if (name === "PLTE") colors = body;
+    else if (name === "tRNS") clear = body;
     at += 12 + length;
   }
-  const row = w * 4;
+  const step = Math.max(1, (channels * depth) >> 3);
+  const row = Math.ceil((w * channels * depth) / 8);
   const raw = inflateSync(Buffer.concat(data), { maxOutputLength: (row + 1) * h });
   if (raw.length !== (row + 1) * h) throw new Error("That PNG is cut off");
-  const rgba = new Uint8Array(row * h);
+  const lines = new Uint8Array(row * h);
   for (let y = 0; y < h; y++) {
     const filter = raw[y * (row + 1)];
     for (let i = 0; i < row; i++) {
-      const left = i >= 4 ? rgba[y * row + i - 4] : 0;
-      const up = y ? rgba[(y - 1) * row + i] : 0;
-      const corner = y && i >= 4 ? rgba[(y - 1) * row + i - 4] : 0;
+      const left = i >= step ? lines[y * row + i - step] : 0;
+      const up = y ? lines[(y - 1) * row + i] : 0;
+      const corner = y && i >= step ? lines[(y - 1) * row + i - step] : 0;
       const [a, b, c] = [Math.abs(up - corner), Math.abs(left - corner), Math.abs(left + up - 2 * corner)];
       const guess = filter === 1 ? left : filter === 2 ? up : filter === 3 ? (left + up) >> 1 : filter === 4 ? (a <= b && a <= c ? left : b <= c ? up : corner) : 0;
-      rgba[y * row + i] = raw[y * (row + 1) + 1 + i] + guess;
+      lines[y * row + i] = raw[y * (row + 1) + 1 + i] + guess;
+    }
+  }
+  if (type === 6 && depth === 8) return { w, h, rgba: lines };
+  const rgba = new Uint8Array(w * h * 4);
+  const full = 2 ** depth - 1;
+  const value = (x: number, y: number, c: number): number => {
+    const n = x * channels + c;
+    if (depth === 16) return (lines[y * row + n * 2] << 8) | lines[y * row + n * 2 + 1];
+    if (depth === 8) return lines[y * row + n];
+    return (lines[y * row + ((n * depth) >> 3)] >> (8 - depth - ((n * depth) & 7))) & full;
+  };
+  const eight = (v: number) => Math.round((v * 255) / full);
+  /* without an alpha channel, one colour may be named as the clear one */
+  const hidden = type !== 3 && clear.length >= channels * 2 ? Array.from({ length: channels }, (_, c) => clear.readUInt16BE(c * 2)) : undefined;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = Array.from({ length: channels }, (_, c) => value(x, y, c));
+    const at = (y * w + x) * 4;
+    if (type === 3) rgba.set([colors[v[0] * 3] ?? 0, colors[v[0] * 3 + 1] ?? 0, colors[v[0] * 3 + 2] ?? 0, clear[v[0]] ?? 255], at);
+    else {
+      const [r, g, b] = channels < 3 ? [v[0], v[0], v[0]] : v;
+      rgba.set([eight(r), eight(g), eight(b), channels % 2 ? (hidden?.every((k, c) => k === v[c]) ? 0 : 255) : eight(v[channels - 1])], at);
     }
   }
   return { w, h, rgba };

@@ -105,6 +105,16 @@ const receive = (event: ServerEvent): void => {
     case "live-reset": return void liveLoad(event.jobId);
     case "credentials":
       return void get<{ credentials: Credential[] }>("/state").then((d) => setState((s) => { s.credentials = d.credentials; }));
+    case "project": return putProject(event.project);
+    case "references":
+      if (event.projectId === state.projectId) void get<{ references: Reference[] }>(`/projects/${event.projectId}`).then((d) => setState((s) => { if (s.projectId === event.projectId) s.references = d.references; })).catch(() => {});
+      return;
+    case "project-removed": {
+      /* somebody else may have deleted what is open here */
+      setState((s) => { s.projects = s.projects.filter((p) => p.id !== event.id); });
+      if (event.id === state.projectId) void load().catch(() => {});
+      return;
+    }
   }
   setState((s) => {
     switch (event.type) {
@@ -112,7 +122,6 @@ const receive = (event: ServerEvent): void => {
       case "sprite": if (event.sprite.projectId === s.projectId) { if (!refresh(s.sprites[event.sprite.id] as never, event.sprite)) s.sprites[event.sprite.id] = event.sprite; } break;
       case "sprite-removed": delete s.sprites[event.id]; break;
       case "take": s.takes[event.spriteId] = (s.takes[event.spriteId] ?? 0) + 1; break;
-      case "project": refresh(s.projects.find((p) => p.id === event.project.id) as never, event.project);
     }
   });
 };

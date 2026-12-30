@@ -93,6 +93,11 @@ export const effortsFor = (provider: ProviderId, model: string): Effort[] => {
   }
 };
 
+/** Drawings that may run at the same time through one connection. */
+export const MAX_PARALLEL = 10;
+/** A model on this computer has one graphics card to itself. */
+export const usualParallel = (provider: ProviderId): number => (provider === "ollama" ? 1 : 3);
+
 /** How a drawing is signed: with the model, and with Sprite Forge when that painted it. */
 export const signature = (provider: ProviderId, model: string): string => (provider === "forge" ? `${PROVIDER_LABELS.forge} (${model})` : model);
 

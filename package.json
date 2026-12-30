@@ -7,6 +7,7 @@
     "dev": "bun scripts/dev.ts",
     "build": "vite build",
     "start": "bun src/server/main.ts",
+    "mcp": "bun scripts/mcp.ts",
     "desktop": "bun scripts/desktop.ts run",
     "desktop:build": "bun scripts/desktop.ts build",
     "test": "bun test tests",
@@ -18,13 +19,16 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@fontsource-variable/instrument-sans": "^6.0.0",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@solidjs/web": "2.0.6",
     "fflate": "0.8.4",
     "gifenc": "1.0.3",
-    "solid-js": "2.0.6"
+    "solid-js": "2.0.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@babel/core": "^8.1.9",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@solidjs/babel-plugin": "^2.0.5",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/bun": "^1.5.0",

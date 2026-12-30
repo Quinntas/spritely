@@ -1,11 +1,11 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { effortsFor, type Effort, PROVIDER_LABELS, PROVIDER_NOTES, PROVIDERS, type ProviderId } from "../../shared/models.ts";
+import { effortsFor, type Effort, MAX_PARALLEL, PROVIDER_LABELS, PROVIDER_NOTES, PROVIDERS, type ProviderId } from "../../shared/models.ts";
 import type { Credential } from "../../shared/types.ts";
 import { del, patch, post } from "../api.ts";
 import { desktop } from "../desktop.ts";
 import { attempt, modelsOf, setState, state, toast } from "../state.ts";
 import { CheckAgain, ForgeNeeds, ForgeSetup } from "./forge.tsx";
-import { Dialog, Field, FORGE_TIMES, Icon } from "./parts.tsx";
+import { Dialog, Field, FORGE_TIMES, Icon, NumberInput } from "./parts.tsx";
 
 const KEY_PAGES: Partial<Record<ProviderId, string>> = {
   openai: "https://platform.openai.com/api-keys", anthropic: "https://platform.claude.com/settings/keys", gemini: "https://aistudio.google.com/apikey",
@@ -50,6 +50,9 @@ const Connected = (props: { credential: Credential; onReconnect: () => void }) =
             </select>
           </Field>
         </Show>
+        <Field label="Drawings at the same time" hint={c().provider === "forge" ? "For each agent. More is quicker, and reaches its limit sooner." : c().provider === "ollama" ? "More than one needs a graphics card with room for it." : "More is quicker, and reaches a limit sooner."}>
+          <NumberInput min={1} max={MAX_PARALLEL} value={c().parallel} onChange={(parallel) => change({ parallel })} />
+        </Field>
       </div>
       <Show when={asking()}>
         <Dialog title={`Disconnect ${c().label}?`} onClose={() => setAsking(false)} footer={<><button type="button" onClick={() => setAsking(false)}>Keep</button><button type="button" class="danger filled" onClick={() => void attempt(async () => { await del(`/credentials/${c().id}`); setState((s) => { s.credentials = s.credentials.filter((x) => x.id !== c().id); }); })}>Disconnect</button></>}>
@@ -132,6 +135,27 @@ const KeyDialog = (props: { provider: ProviderId; onClose: () => void }) => {
   );
 };
 
+/** A line to paste somewhere else. */
+const Line = (props: { label: string; hint?: string; text: string }) => (
+  <Field label={props.label} hint={props.hint}>
+    <span class="row"><input class="grow" readonly value={props.text} onFocus={(e) => e.currentTarget.select()} /><button type="button" onClick={() => void navigator.clipboard.writeText(props.text).then(() => toast("Copied"))}>Copy</button></span>
+  </Field>
+);
+
+/** The way in for agents that work on the game itself. */
+const Agents = () => {
+  const address = `${location.origin}/mcp`;
+  return (
+    <section class="stack">
+      <h2>Let your agents use Spritely</h2>
+      <p class="muted">An agent that works on your game can have sprites drawn, look at them, change them and export them. It can do whatever you can do here, except see or enter keys. Spritely has to be open.</p>
+      <Line label="Claude Code" hint="Paste into a terminal" text={`claude mcp add --transport http --scope user spritely ${address}`} />
+      <Line label="Codex" hint="Paste into a terminal" text={`codex mcp add spritely --url ${address}`} />
+      <Line label="Any other" hint="The address of the MCP server, over streamable HTTP" text={address} />
+    </section>
+  );
+};
+
 export const Models = () => {
   const [adding, setAdding] = createSignal<ProviderId | "">("");
   const forged = () => state.credentials.some((c) => c.provider === "forge");
@@ -149,6 +173,7 @@ export const Models = () => {
           {(p) => <li><button type="button" onClick={() => setAdding(p)}><strong>{PROVIDER_LABELS[p]}</strong><span class="muted">{PROVIDER_NOTES[p]}</span><Icon name="plus" /></button></li>}
         </For>
       </ul>
+      <Agents />
       <Show when={adding()} keyed>
         {(p) => (p === "chatgpt" ? <ChatGptDialog onClose={() => setAdding("")} /> : <KeyDialog provider={p as ProviderId} onClose={() => setAdding("")} />)}
       </Show>

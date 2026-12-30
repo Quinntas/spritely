@@ -78,3 +78,22 @@ export const CLIP_IDEAS: PlanClip[] = [
 ];
 
 export const planFrames = (plan: Pick<Plan, "clips">): number => Math.max(1, plan.clips.reduce((n, c) => n + c.frames.length, 0));
+
+/** The plan a kind of sprite usually has. */
+export const usualPlan = (kind: SpriteKind): string =>
+  ({ character: "idle-walk", creature: "creature", effect: "loop4", tile: "tile", item: "single", prop: "single" })[kind];
+
+/** Canvas that fits a kind in a project's scale. */
+export const usualSize = (kind: SpriteKind, project?: { figure: number; tile: number }): [number, number] => {
+  const figure = project?.figure || 26;
+  const tile = project?.tile || 16;
+  const round = (n: number) => Math.ceil(n / 8) * 8;
+  switch (kind) {
+    case "character": return [round(figure * 1.4), round(figure * 1.4)];
+    case "creature": return [round(figure * 1.4), round(figure * 1.2)];
+    case "tile": return [tile, tile];
+    case "prop": return [round(figure * 1.4), round(figure * 1.4)];
+    case "effect": return [32, 32];
+    default: return [Math.max(16, tile), Math.max(16, tile)];
+  }
+};

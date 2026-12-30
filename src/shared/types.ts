@@ -115,6 +115,8 @@ export interface Credential {
   baseUrl?: string;
   model: string;
   effort?: Effort;
+  /** Drawings it works on at the same time; in Sprite Forge this counts for each agent. */
+  parallel: number;
   isDefault: boolean;
   /** Read from the account; empty until then. */
   models: ModelInfo[];
@@ -177,7 +179,9 @@ export type ServerEvent =
   | { type: "sprite-removed"; id: string }
   | { type: "take"; spriteId: string }
   | { type: "credentials" }
-  | { type: "project"; project: Project };
+  | { type: "project"; project: Project }
+  | { type: "project-removed"; id: string }
+  | { type: "references"; projectId: string };
 
 /** Everything a browser needs to follow a drawing from the middle. */
 export interface LiveState {
