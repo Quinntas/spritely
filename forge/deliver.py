@@ -23,8 +23,10 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw
 
-STRAY_FREE = {"effect"}
-GROUNDED = {"character", "creature", "prop"}
+STRAY_FREE = {"effect", "background"}
+GROUNDED = {"character", "creature", "prop", "boss"}
+# laid over something else pixel by pixel, so they are never moved
+IN_PLACE = {"outfit", "background", "interface"}
 
 
 def fail(message):
@@ -76,6 +78,17 @@ def strays(solid):
     return solid & (near[1:-1, 1:-1] == 0)
 
 
+def seam(rgb, solid):
+    """The step from the right edge back to the left one, against the usual step inside."""
+    here = lab(rgb.reshape(-1, 3)).reshape(*rgb.shape)
+    here[~solid] = -0.5
+    steps = np.sqrt(((here[:, 1:] - here[:, :-1]) ** 2).sum(2))
+    back = np.sqrt(((here[:, 0] - here[:, -1]) ** 2).sum(1))
+    # an edge between drawn and clear is a step like a strong contrast, not more
+    usual, last = np.minimum(steps, 0.5).mean(), np.minimum(back, 0.5).mean()
+    return 0 if last < 0.012 else float(last / max(usual, 0.01))
+
+
 def box(solid):
     ys, xs = np.nonzero(solid)
     return None if not len(ys) else (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
@@ -105,14 +118,15 @@ def main():
     if len(sizes) > 1:
         fail(f"the drawings have different canvases ({', '.join(f'{b}x{a}' for a, b in sorted(sizes))}). Put all of them on one, with the root at the same place.")
     ph, pw = sizes.pop()
-    if max(ph, pw) > 512:
+    if max(ph, pw) > 512 and (pw, ph) != (w, h):
         fail(f"the drawings are {pw}x{ph}. One image pixel has to be one art pixel; read the painting back to 1x first.")
 
     soft = sum(int(((p[..., 3] > 8) & (p[..., 3] < 247)).sum()) for p in pictures)
     solid = np.stack([p[..., 3] >= 128 for p in pictures])
     if soft:
         said.append(f"{soft} half-transparent pixels were made solid or clear.")
-    if not solid.any(axis=(1, 2)).all() and kind != "effect":
+    empty = not solid.any() if kind == "outfit" else not solid.any(axis=(1, 2)).all()
+    if empty and kind != "effect":
         fail(f"frames {[asked[i]['index'] for i in range(len(asked)) if not solid[i].any()]} are empty.")
     if kind not in STRAY_FREE:
         loose = np.stack([strays(s) for s in solid])
@@ -153,6 +167,10 @@ def main():
             fail(f"a tile fills its canvas exactly: {w}x{h}, not {pw}x{ph}.")
         if not solid.all() and not task.get("holes"):
             said.append("The tile has clear pixels; a ground tile usually has none.")
+        dx = dy = 0
+    elif kind in IN_PLACE or (task.get("alone") and len(asked) == 1):
+        if (pw, ph) != (w, h):
+            fail(f"this has to keep its place on the canvas of the task: {w}x{h}, not {pw}x{ph}.")
         dx = dy = 0
     elif kind in GROUNDED:
         if args.root:
@@ -202,6 +220,21 @@ def main():
     # what the numbers say
     trouble = []
     ground = py + top
+    if kind == "background":
+        for frame, s, p in zip(asked, solid, rgb):
+            layer = frame["clip"] or f"layer {frame['index']}"
+            if frame["index"] == task.get("sky"):
+                if not s.all():
+                    fail(f"{frame['index']:03d}.png is the furthest layer and has to fill the whole canvas; {int((~s).sum())} pixels are clear.")
+            elif s.all() and task.get("alone"):
+                fail(f"{frame['index']:03d}.png is solid and would hide every layer behind it. Clear what doesn't belong to {layer}.")
+            step = seam(p, s)
+            if step > 2.2:
+                trouble.append(f"{layer} shows a seam where its right edge meets its left one ({step:.1f} times the usual step). Lay it twice side by side and look.")
+    if kind == "outfit":
+        bare = [f["index"] for f, b in zip(asked, boxes) if not b]
+        if bare:
+            trouble.append(f"Nothing is worn in frames {bare}.")
     if kind == "character" and task["figure"] and boxes[0] and asked[0]["index"] == 0:
         tall = boxes[0][3] - boxes[0][1]
         if tall != task["figure"]:
@@ -220,9 +253,14 @@ def main():
     look = Image.new("RGB", (columns * (W * scale + 8) + 8, rows * (H * scale + 22) + 8), (92, 96, 104))
     pen = ImageDraw.Draw(look)
     for i, out in enumerate(frames):
+        body = os.path.join("input", "body", f"{asked[i]['index']:03d}.png")
         x, y = 8 + i % columns * (W * scale + 8), 18 + i // columns * (H * scale + 22)
         big = Image.fromarray(out, "RGBA").resize((W * scale, H * scale), Image.NEAREST)
         pen.rectangle((x, y, x + W * scale - 1, y + H * scale - 1), fill=(118, 122, 130))
+        if kind == "outfit" and os.path.isfile(body):
+            with Image.open(body) as image:
+                under = image.convert("RGBA").resize((W * scale, H * scale), Image.NEAREST)
+            look.paste(under, (x, y), under)
         look.paste(big, (x, y), big)
         pen.text((x, y - 13), f"{asked[i]['index']} {asked[i]['clip']}", fill=(255, 255, 255))
     look.save("out/look.png")
@@ -236,7 +274,7 @@ def main():
             points = given.get(str(frame["index"])) or {}
             anchors[frame["index"]] = {
                 name: {"x": round(p[0]) + dx + left, "y": round(p[1]) + dy + top, **({"angle": round(p[2])} if len(p) > 2 else {})}
-                for name, p in points.items() if name in ("hand", "shoulder", "grip") and len(p) >= 2}
+                for name, p in points.items() if name in ("hand", "shoulder", "grip", "joint") and len(p) >= 2}
     if kind == "character":
         without = [f["index"] for f in asked if "hand" not in anchors.get(f["index"], {})]
         if without:

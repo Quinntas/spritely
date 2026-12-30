@@ -3,10 +3,12 @@
  * that slide, people of different heights, torn rows, stray pixels, colours off
  * the palette, pictures drawn at two pixel sizes.
  */
-import { contentBox, type Box, flatten, playOrder, shiftClips, type SpriteDoc } from "./doc.ts";
+import { artOf, contentBox, type Box, flatten, playOrder, shiftClips, type SpriteDoc } from "./doc.ts";
 import { chromaOf, labOf, nameOfColor, nearestColor, paletteColors, type Ramp } from "./palette.ts";
+import { borderFits } from "./staging.ts";
+import { isTerrain, layTerrain, SAMPLE_MAP } from "./terrain.ts";
 
-export type SpriteKind = "character" | "creature" | "item" | "prop" | "tile" | "effect";
+export type SpriteKind = "character" | "creature" | "item" | "prop" | "tile" | "effect" | "outfit" | "background" | "boss" | "interface";
 
 export interface Finding {
   code: string;
@@ -99,7 +101,24 @@ const rowShifts = (a: Uint8Array, b: Uint8Array, w: number, h: number): (number 
   return out;
 };
 
-export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
+/** Frames in which an outfit no longer sits on its body as it does in the first. */
+const looseFrames = (doc: SpriteDoc): number[] => {
+  const g = doc.layers.findIndex((l) => l.guide);
+  if (g < 0) return [];
+  const art = artOf(doc);
+  const share = (i: number) => {
+    const worn = flatten(art, i), body = doc.frames[i].cels[g];
+    let [all, on] = [0, 0];
+    for (let p = 0; p < worn.length; p++) if (worn[p]) { all++; if (body[p]) on++; }
+    return { all, on: all ? on / all : 0 };
+  };
+  const first = share(0);
+  if (!first.all) return [];
+  return doc.frames.flatMap((_, i) => { const now = share(i); return i && now.all && (now.on < first.on * 0.75 || now.all < first.all * 0.5) ? [i] : []; });
+};
+
+export const runChecks = (whole: SpriteDoc, context: CheckContext): Finding[] => {
+  const doc = artOf(whole);
   const { w, h } = doc;
   const out: Finding[] = [];
   const pictures = doc.frames.map((f, i) => (f.cels.length === 1 && !doc.layers[0].hidden ? f.cels[0] : flatten(doc, i)));
@@ -120,7 +139,7 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
     if (off.length)
       out.push({ code: "palette", severity: "error", text: `${off.length} colour${off.length > 1 ? "s are" : " is"} not in the project palette.`, fix: "snap" });
   }
-  if (context.kind !== "effect" && colors.length) {
+  if (!["effect", "outfit", "background", "interface"].includes(context.kind) && colors.length) {
     const light = colors.map((c) => labOf(c)[0]);
     const pixels = pictures.reduce((sum, px) => sum + solidIn(px), 0) / pictures.length;
     if (pixels > 90 && spread(light) < 0.35)
@@ -135,7 +154,8 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
   const size = pixelSize(pictures, w, h);
   if (size > 1)
     out.push({ code: "pixel-size", severity: "error", text: `Drawn with ${size}×${size} blocks instead of single pixels. Next to other sprites the pixels won't match.` });
-  if (context.kind !== "effect") {
+  /* stars are single pixels */
+  if (context.kind !== "effect" && context.kind !== "background") {
     const strays = pictures.flatMap((px, i) => { const p = strayPixels(px, w, h); return p.length ? [{ i, p }] : []; });
     if (strays.length)
       out.push({
@@ -144,6 +164,36 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
       });
   }
 
+  if (context.kind === "background") {
+    doc.layers.forEach((l, i) => {
+      const cel = doc.frames[0].cels[i];
+      if (l.hidden) return;
+      const solid = solidIn(cel);
+      if (!solid) out.push({ code: "empty-layer", severity: "error", text: `The layer “${l.name}” is empty.` });
+      else if (i === 0 && solid < cel.length) out.push({ code: "open-sky", severity: "error", text: `The furthest layer, “${l.name}”, has clear pixels; it has to fill the whole picture.` });
+      else if (i > 0 && solid === cel.length) out.push({ code: "covered", severity: "error", text: `The layer “${l.name}” is solid and hides everything behind it.` });
+      if (solid && l.scroll !== 0 && seamAcross(cel, doc) > 2.2) out.push({ code: "seam", severity: "warn", text: `The layer “${l.name}” shows a seam where its right edge meets its left one.` });
+    });
+    return out;
+  }
+  if (context.kind === "interface") {
+    if (doc.border && !borderFits(doc.border, w, h)) out.push({ code: "border", severity: "error", text: "The border leaves nothing in the middle to repeat." });
+    else if (doc.border) {
+      const b = doc.border;
+      const uneven = pictures.flatMap((px, i) => (Math.max(bandSeam(px, doc, b.left, w - b.right, true), bandSeam(px, doc, b.top, h - b.bottom, false)) > 2.2 ? [i] : []));
+      if (uneven.length) out.push({ code: "stretch", severity: "warn", frames: uneven, text: `${list(uneven)}: what lies between the borders doesn't repeat, so seams show when it is stretched.` });
+    }
+    return out;
+  }
+  if (context.kind === "outfit") {
+    const loose = looseFrames(whole);
+    if (loose.length) out.push({ code: "loose", severity: "warn", frames: loose, text: `The outfit doesn't sit on the body in ${list(loose).toLowerCase()} as it does in frame 0.` });
+    return out;
+  }
+  if (context.kind === "tile" && isTerrain(doc)) {
+    if (terrainSeam(doc) > 1.9) out.push({ code: "seam", severity: "warn", text: "Neighbouring blocks don't continue into each other, so seams show in the ground." });
+    return out;
+  }
   if (context.kind === "tile") {
     const seam = seamScore(pictures[0], doc);
     if (seam > 1.9) out.push({ code: "seam", severity: "warn", text: "The edges don't continue on the other side, so a seam shows when it repeats.", frames: [0] });
@@ -171,7 +221,7 @@ export const runChecks = (doc: SpriteDoc, context: CheckContext): Finding[] => {
   }
 
   /* motion, clip by clip */
-  const alive = context.kind === "character" || context.kind === "creature";
+  const alive = context.kind === "character" || context.kind === "creature" || context.kind === "boss";
   /* many frames without clips are a sheet of poses, not one movement */
   const clips = doc.clips.length ? doc.clips : doc.frames.length > 1 && doc.frames.length <= 16 ? [{ name: "all", from: 0, to: doc.frames.length - 1, loop: "loop" as const }] : [];
   for (const clip of clips) {
@@ -259,6 +309,47 @@ const leanOf = (px: Uint8Array, b: Box, w: number): number => {
   return middle(b.y0, b.y0 + Math.ceil(height * 0.3)) - middle(b.y1 - Math.ceil(height * 0.15), b.y1);
 };
 
+const gapsOf = (doc: SpriteDoc) => {
+  const labs = doc.colors.map((c) => labOf(c));
+  return (a: number, b: number) => {
+    if (a === b) return 0;
+    if (!a || !b) return 0.5;
+    const [p, q] = [labs[a - 1], labs[b - 1]];
+    return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  };
+};
+/** The step from the end of a band back to its beginning, against the steps inside; about 1 when it repeats well. */
+const bandSeam = (px: Uint8Array, doc: SpriteDoc, from: number, to: number, across: boolean): number => {
+  const { w, h } = doc;
+  const gap = gapsOf(doc);
+  const other = across ? h : w;
+  const at = (along: number, side: number) => (across ? px[side * w + along] : px[along * w + side]);
+  let [seam, inside] = [0, 0];
+  for (let s = 0; s < other; s++) {
+    seam += gap(at(to - 1, s), at(from, s)) / other;
+    for (let a = from + 1; a < to; a++) inside += gap(at(a - 1, s), at(a, s)) / (other * Math.max(1, to - from - 1));
+  }
+  return seam < 0.012 ? 0 : seam / Math.max(inside, 0.01);
+};
+const seamAcross = (px: Uint8Array, doc: SpriteDoc) => bandSeam(px, doc, 0, doc.w, true);
+/** Steps between neighbouring blocks of a piece of ground, against those inside of blocks. */
+const terrainSeam = (doc: SpriteDoc): number => {
+  const map = layTerrain(doc, SAMPLE_MAP);
+  const gap = gapsOf(doc);
+  let [seam, seams, inside, insides] = [0, 0, 0, 0];
+  for (let y = 0; y < map.h; y++) for (let x = 0; x < map.w; x++) {
+    const v = map.px[y * map.w + x];
+    for (const [X, Y, border] of [[x + 1, y, (x + 1) % doc.w === 0], [x, y + 1, (y + 1) % doc.h === 0]] as const) {
+      if (X >= map.w || Y >= map.h) continue;
+      const u = map.px[Y * map.w + X];
+      /* where ground ends there is a step anyway */
+      if (!v || !u) continue;
+      if (border) { seam += gap(v, u); seams++; } else { inside += gap(v, u); insides++; }
+    }
+  }
+  return seam / Math.max(1, seams) / Math.max(inside / Math.max(1, insides), 0.01);
+};
+
 /** Difference across the seam compared with the difference inside; about 1 when it repeats well. */
 export const seamScore = (px: Uint8Array, doc: SpriteDoc): number => {
   const { w, h } = doc;
@@ -304,7 +395,7 @@ export const applyFix = (doc: SpriteDoc, finding: Finding, ramps: readonly Ramp[
       return;
     case "strays":
       for (const i of finding.frames ?? [])
-        for (const [x, y] of strayPixels(flatten(doc, i), w, h)) for (const cel of doc.frames[i].cels) cel[y * w + x] = 0;
+        for (const [x, y] of strayPixels(flatten(artOf(doc), i), w, h)) doc.frames[i].cels.forEach((cel, l) => { if (!doc.layers[l].guide) cel[y * w + x] = 0; });
       return;
     case "baseline": {
       const clip = doc.clips.find((c) => (finding.frames ?? []).every((f) => f >= c.from && f <= c.to)) ?? { from: 0, to: doc.frames.length - 1 };

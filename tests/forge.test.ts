@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { waitFrom } from "../src/server/llm.ts";
 import { decodePng, encodePng } from "../src/server/png.ts";
+import { fromWire } from "../src/shared/doc.ts";
 import type { Credential, Job, SpriteMeta, Take } from "../src/shared/types.ts";
 import { drawAnswer, mockModel } from "./mock-model.ts";
 
@@ -81,6 +82,50 @@ test("is what draws by default, with every agent that is signed in", async () =>
   const labels = models.map((m: any) => m.label);
   expect(labels).toEqual(expect.arrayContaining(["Antigravity, Gemini X (High)", "Claude Code, Opus 5.6"]));
   expect(labels.join()).not.toContain("Orchestrator");
+});
+
+const kinds = async (item: object, params: object = {}) => {
+  const [sprite] = await api<SpriteMeta[]>("POST", "/sprites/batch", { projectId: project, items: [{ name: "Thing", w: 24, h: 32, brief: "", folder: "", ...item }], draw: { choices: [{ credentialId: forge.id, model: "codex/gpt-6.3-astra" }], variants: 1, params: { instructions: "", passes: 0, clips: [], ...params } } });
+  const job = (await api("GET", `/projects/${project}`)).jobs.find((j: Job) => j.spriteId === sprite.id) as Job;
+  const done = await until(job.id, "done", "failed");
+  expect(done.error).toBeUndefined();
+  return { sprite, doc: (await api("GET", `/sprites/${sprite.id}`)).doc };
+};
+test("a background is one run with a picture for every layer", async () => {
+  const { doc } = await kinds({ kind: "background", layers: [{ name: "sky", shows: "dusk", scroll: 0 }, { name: "hills", shows: "blue hills", scroll: 0.4 }] });
+  const [only, ...more] = calls();
+  expect(more).toEqual([]);
+  expect(only.prompt).toContain("Make 2 pictures, one for each layer");
+  expect(only.prompt).toMatch(/000\.png: only “sky”: dusk.*fills every pixel/);
+  expect(doc.layers.map((l: any) => [l.name, l.scroll])).toEqual([["sky", 0], ["hills", 0.4]]);
+  const [sky, hills] = fromWire(doc).frames[0].cels;
+  expect([sky.every(Boolean), hills.filter(Boolean).length]).toEqual([true, 30]);
+});
+test("a boss is designed whole and comes back in parts with their joints", async () => {
+  const { doc } = await kinds({ kind: "boss", layers: [{ name: "body", shows: "" }, { name: "claw", shows: "three talons", on: "body" }] });
+  expect(calls()).toHaveLength(1);
+  expect(calls()[0].prompt).toMatch(/Paint 000\.png first[\s\S]*anchors\.json/);
+  expect(doc.layers.map(({ id, ...l }: any) => l)).toEqual([{ name: "design", guide: "design", hidden: true }, { name: "body", joint: { x: 6, y: 6 } }, { name: "claw", shows: "three talons", on: "body", joint: { x: 7, y: 6 } }]);
+});
+test("an outfit is painted on the first frame and then, with what a program carried along, on the others", async () => {
+  const { sprite: body } = await make("Wearer");
+  await until((await api("GET", `/projects/${project}`)).jobs.find((j: Job) => j.spriteId === body.id).id, "done");
+  rmSync(join(notes, "calls"), { force: true });
+  const own = (await api("GET", `/sprites/${body.id}`)).doc;
+  const { sprite, doc } = await kinds({ kind: "outfit", name: "Helmet", wearer: body.id });
+  const [first, second, ...more] = calls();
+  expect(more).toEqual([]);
+  expect(first.prompt).toContain("Make frame 0. input/body/");
+  expect(second.prompt).toContain("A program carried its outfit to frames 1 to 9");
+  expect([doc.w, doc.h, doc.frames.length, doc.clips.length]).toEqual([own.w, own.h, 10, 2]);
+  const dressed = fromWire(doc);
+  expect(dressed.frames.every((f) => f.cels[1].filter(Boolean).length === 30)).toBe(true);
+  /* the body under it is still the one of the other sprite */
+  expect(dressed.frames.map((f) => f.cels[0].filter(Boolean).length)).toEqual(fromWire(own).frames.map((f) => f.cels[0].filter(Boolean).length));
+  rmSync(join(notes, "calls"), { force: true });
+  await kinds({ kind: "outfit", name: "Hat", wearer: body.id }, { fit: "program" });
+  expect(calls()).toHaveLength(1);
+  await expect(api("POST", "/jobs", { ids: [sprite.id], kind: "animate", choices: [{ credentialId: forge.id, model: "codex/gpt-6.3-astra" }], variants: 1, params: { clips } })).rejects.toThrow("is an outfit");
 });
 
 test("one run makes the whole sheet; the second look goes back to the same agent with what was measured", async () => {

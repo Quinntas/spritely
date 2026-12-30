@@ -1,6 +1,9 @@
 /** Everything the program can do, once: the menus show it and the keys run it. */
 import { createSignal, flush, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import type { SpriteKind } from "../shared/checks.ts";
+import { isOutfit } from "../shared/outfit.ts";
+import { partsOf } from "../shared/parts.ts";
 import type { Project } from "../shared/types.ts";
 import { patch } from "./api.ts";
 import { desktop } from "./desktop.ts";
@@ -16,6 +19,7 @@ import { DrawDialog } from "./ui/draw-dialog.tsx";
 import { ExportDialog } from "./ui/export-dialog.tsx";
 import { ImportDialog } from "./ui/import-dialog.tsx";
 import { stage } from "./ui/canvas.tsx";
+import { MotionDialog, TerrainDialog } from "./ui/world.tsx";
 import { taken } from "./ui/parts.tsx";
 import { type Command, type Entry, type Menu, popup } from "./ui/popup.tsx";
 import { type Backdrop, openDock, set, type Tool, toggle, ui } from "./ui/tools.ts";
@@ -33,6 +37,10 @@ const chooseFiles = () => {
   input.click();
 };
 export const newSprites = () => show((close) => <DrawDialog onClose={close} />);
+/** The same window, set for one kind; `wearer` is who gets an outfit. */
+export const drawKind = (kind: SpriteKind, wearer?: string) => show((close) => <DrawDialog kind={kind} wearer={wearer} onClose={close} />);
+export const newBlocks = (fill?: string) => show((close) => <TerrainDialog fill={fill} onClose={close} />);
+export const moveParts = (s: Session) => show((close) => <MotionDialog editor={s.editor} onClose={close} />);
 export const newProject = () => show((close) => <ProjectDialog onClose={close} onMade={async (p: Project) => { await openProject(p.id); go("#/look"); }} />);
 export const exportSprites = (ids: string[]) => show((close) => <ExportDialog ids={ids} onClose={close} />);
 export const askFor = (ids: string[]) => show((close) => <AskDialog ids={ids} kind="edit" onClose={close} />);
@@ -95,15 +103,18 @@ export const layerMenu = (s: Session, at = s.editor.layer()): Entry[] => {
   const total = e.doc()?.layers.length ?? 1;
   const taken = !!e.peek() || !e.doc();
   const layer = e.doc()?.layers[at];
+  /* the body under an outfit belongs to another sprite */
+  const body = !!layer?.guide && layer.guide !== "design";
+  const below = e.doc()?.layers[at - 1];
   return [
     { label: "New layer", keys: "Shift+N", run: e.addLayer, off: taken },
-    { label: "Rename…", run: () => layerDialog(s, at), off: taken },
+    { label: "Name and place…", run: () => layerDialog(s, at), off: taken || body },
     { label: "Visible", on: !layer?.hidden, run: () => e.changeLayer(at, { hidden: !layer?.hidden }), off: taken },
     "-",
     { label: "Move up", run: () => e.swapLayer(at, 1), off: taken || at >= total - 1 },
     { label: "Move down", run: () => e.swapLayer(at, -1), off: taken || at === 0 },
-    { label: "Merge down", run: () => e.mergeDown(at), off: taken || at === 0 },
-    { label: "Remove layer", run: () => e.removeLayer(at), off: taken || total < 2 },
+    { label: "Merge down", run: () => e.mergeDown(at), off: taken || at === 0 || !!layer?.guide || !!below?.guide },
+    { label: "Remove layer", run: () => e.removeLayer(at), off: taken || body || total < 2 || (!layer?.guide && e.doc()!.layers.filter((l) => !l.guide).length < 2) },
   ];
 };
 
@@ -119,6 +130,7 @@ export const menus = (): Menu[] => {
   return [
     { label: "File", items: [
       { label: "New sprites…", keys: "Alt+Shift+N", run: newSprites },
+      { label: "New blocks with edges and corners…", run: () => newBlocks(meta?.id) },
       { label: "Import pictures…", keys: "Ctrl+O", run: chooseFiles },
       "-",
       { label: "Export…", keys: "Ctrl+E", run: () => exportOne(s!), off: !ready },
@@ -151,6 +163,10 @@ export const menus = (): Menu[] => {
       { label: "Name, size, ground line…", keys: "Ctrl+P", run: () => detailsDialog(s!), off: !draws },
       { label: "Approved", on: meta?.status === "approved", run: () => change(meta!.id, { status: meta!.status === "approved" ? "draft" : "approved" }), off: !meta },
       { label: "Example for models", on: !!meta?.example, run: () => change(meta!.id, { example: !meta!.example }), off: !meta },
+      "-",
+      { label: "Draw an outfit for this one…", run: () => drawKind("outfit", meta!.id), off: !meta || !["character", "creature", "boss"].includes(meta.kind) || !ready || isOutfit(e!.doc()!) },
+      { label: "Fetch the body again", run: () => void e!.refit(), off: !draws || !isOutfit(e!.doc()!) },
+      { label: "Move the parts…", run: () => moveParts(s!), off: !draws || meta?.kind !== "boss" || e!.blank() || partsOf(e!.doc()!).length < 2 },
       "-",
       { label: "Previous sprite", keys: "Ctrl+Up", run: () => go(`#/s/${neighbour(s!.id, -1)}`), off: !s || !neighbour(s.id, -1) },
       { label: "Next sprite", keys: "Ctrl+Down", run: () => go(`#/s/${neighbour(s!.id, 1)}`), off: !s || !neighbour(s.id, 1) },

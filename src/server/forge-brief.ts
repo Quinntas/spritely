@@ -2,14 +2,15 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Finding, runChecks } from "../shared/checks.ts";
-import { type Anchor, cloneDoc, compactColors, flatten, MAX_COLORS, type SpriteDoc, resizeDoc } from "../shared/doc.ts";
+import { type Anchor, artOf, cloneDoc, compactColors, flatten, MAX_COLORS, type SpriteDoc, resizeDoc } from "../shared/doc.ts";
 import { describeRemark } from "../shared/remarks.ts";
 import { contactSheet, decodePng, framePicture, markedSheet, type Picture } from "./png.ts";
-import { frameList, projectText, type Task, taskText } from "./prompt.ts";
+import { aboutLayer, frameList, projectText, type Task, taskText } from "./prompt.ts";
 
 /** Pictures the image model may paint for a task; each one costs a good part of a minute and some of the plan. */
-export const pictureBudget = (task: Pick<Task, "mode" | "editable" | "context">): number => {
+export const pictureBudget = (task: Pick<Task, "mode" | "editable" | "context" | "parts">): number => {
   if (task.mode === "review") return 2;
+  if (task.parts) return Math.min(16, 2 + 2 * task.parts.length);
   if (task.mode === "edit" || task.mode === "inbetween") return 4;
   const more = Math.min(12, 2 * Math.ceil(Math.max(0, task.editable.length - (task.context.length ? 0 : 2)) / 6));
   return (task.context.length ? 2 : 4) + (task.editable.length > 1 ? 2 : 0) + more;
@@ -24,9 +25,18 @@ export const problems = (task: Task): Finding[] =>
     .filter((f) => !f.frames || f.frames.some((i) => task.editable.includes(i)));
 
 const wish = (task: Task): string => {
-  const { editable } = task;
+  const { editable, doc } = task;
+  if (task.parts && task.mode !== "review")
+    return `Make ${task.parts.length} pictures, one for each layer, all on one shared canvas so that laid over each other they fit:\n${task.parts.map((i) => `- ${name(i)}: ${aboutLayer(task, i)}`).join("\n")}\n${
+      task.kind === "background" ? "Each layer is painted by itself and read on its own. The right edge of each continues at its left one: look at it laid twice side by side. The nearer a layer, the darker and clearer; the farther, the paler."
+        : `Paint ${name(task.parts[0])} first and make it good: it is the design. Then take the parts from it, each at exactly the place, size and finish it has there, and paint what the others hid, so that no hole opens when it turns. A part ends in a round joint that reaches under the part that carries it. Add \`work/final/anchors.json\` with the point each part turns around: {"${task.parts[1] ?? 1}": {"joint": [x, y]}, …}.`
+    }${task.instructions ? `\n${task.instructions}` : ""}`;
   const which = `frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}`;
   const extra = task.instructions ? `\n${task.instructions}` : "";
+  if (task.kind === "outfit" && task.mode !== "review" && task.layer !== undefined)
+    return `${task.context.length ? `Frame ${task.context[0]} is finished. A program carried its outfit to ${which} along the way the body moves; input/worn/ has what came out. Make each of them right: it covers the same parts of the body as in frame ${task.context[0]}, nothing floats, tears or stretches. Often moving a few pixels is enough and costs no picture.` : `Make ${which}.`} input/body/ has the finished body of every frame at 1x; it is no part of the drawing. Deliver only what is worn, clear everywhere else, on the same canvas and at the place where it sits on that body.${extra}`;
+  if (task.layer !== undefined && task.mode === "edit")
+    return `Only the layer “${doc.layers[task.layer].name}” changes: ${aboutLayer(task, task.layer)}. input/layer/ has it alone. ${task.instructions || "Make a better version of it."}\nDeliver it alone too, clear where the other layers show, on the canvas of the task.`;
   if (task.mode === "draw")
     return `Make ${which}.${task.context.length ? ` Frame ${task.context[0]} in input/now is finished: it is the same character or thing, so its pixels are your master and stay as they are.` : ""}${extra}`;
   if (task.mode === "inbetween")
@@ -46,14 +56,16 @@ export const secondLook = (found: readonly Finding[], task: Task): string =>
 export const layOut = (dir: string, task: Task, guide: string): string => {
   const { doc, project } = task;
   rmSync(dir, { recursive: true, force: true });
-  for (const sub of ["input/now", "work"]) mkdirSync(join(dir, sub), { recursive: true });
+  const body = doc.layers.findIndex((l) => l.guide && l.guide !== "design");
+  for (const sub of ["input/now", "work", ...(body >= 0 ? ["input/body", "input/worn"] : []), ...(task.parts || (task.layer !== undefined && body < 0) ? ["input/layer"] : [])]) mkdirSync(join(dir, sub), { recursive: true });
   const put = (file: string, data: Uint8Array | string) => writeFileSync(join(dir, file), data);
   const clipOf = (i: number) => task.plan.find((c) => i >= c.at && i < c.at + c.frames.length);
   put("task.json", JSON.stringify({
     name: task.name, kind: task.kind, w: doc.w, h: doc.h, pivot: doc.pivot, figure: project.figure, lock: project.lock,
     palette: project.palette.map((r) => ({ name: r.name, colors: r.colors, use: r.use ?? "" })),
-    grow: ["character", "creature", "prop"].includes(task.kind) && task.mode !== "inbetween",
-    frames: task.editable.map((i) => { const c = clipOf(i); return { index: i, clip: c?.name ?? "", ms: doc.frames[i].ms, shows: c?.frames[i - c.at] ?? "the finished thing" }; }),
+    grow: ["character", "creature", "prop", "boss"].includes(task.kind) && task.mode !== "inbetween",
+    ...(task.kind === "background" && (task.parts?.includes(0) || task.layer === 0) ? { sky: 0 } : {}), ...(task.parts || task.layer !== undefined ? { alone: true } : {}),
+    frames: task.parts ? task.parts.map((i) => ({ index: i, clip: doc.layers[i].name, ms: 100, shows: aboutLayer(task, i) })) : task.editable.map((i) => { const c = clipOf(i); return { index: i, clip: c?.name ?? "", ms: doc.frames[i].ms, shows: c?.frames[i - c.at] ?? "the finished thing" }; }),
   }, null, 1));
 
   const out = [guide, projectText(project)];
@@ -74,6 +86,12 @@ export const layOut = (dir: string, task: Task, guide: string): string => {
     put("input/now.png", contactSheet(doc, now.slice(0, 40)));
     out.push(`# The sprite now\ninput/now/ has its frames ${frameList(now)} at 1x, on the canvas of the task. input/now.png shows them enlarged and numbered; the thin lines every 8 pixels are not part of it.`);
   }
+  if (body >= 0)
+    for (const i of doc.frames.keys()) {
+      put(`input/body/${name(i)}`, framePicture(doc, i, 1, body));
+      if (filled(artOf(doc), i)) put(`input/worn/${name(i)}`, framePicture(artOf(doc), i));
+    }
+  else for (const i of task.parts ?? (task.layer === undefined ? [] : [task.layer])) if (doc.frames[0].cels[i].some((v) => v)) put(`input/layer/${name(task.parts ? i : 0)}`, framePicture(doc, 0, 1, i));
   const remarks = task.remarks ?? [];
   if (remarks.length) {
     put("input/marks.png", markedSheet(doc, remarks));
@@ -97,10 +115,10 @@ const nearest = (colors: readonly string[], hex: string): number => {
   return best + 1;
 };
 
-/** Replaces what one sees of a frame, touching only pixels that differ, so layers keep what is theirs. */
-const putPicture = (doc: SpriteDoc, frame: number, picture: Picture, ox: number, oy: number): void => {
+/** Replaces what one sees of a frame, touching only pixels that differ, so layers keep what is theirs. With a layer, that one becomes the picture. */
+const putPicture = (doc: SpriteDoc, frame: number, picture: Picture, ox: number, oy: number, layer?: number): void => {
   const { cels } = doc.frames[frame];
-  const shown = doc.layers.map((l, i) => (l.hidden ? -1 : i)).filter((i) => i >= 0);
+  const shown = doc.layers.map((l, i) => (l.hidden || l.guide ? -1 : i)).filter((i) => i >= 0);
   const index = new Map(doc.colors.map((c, i) => [c, i + 1]));
   const words = new Uint32Array(picture.rgba.buffer, picture.rgba.byteOffset, picture.w * picture.h);
   const known = new Map<number, number>();
@@ -123,6 +141,7 @@ const putPicture = (doc: SpriteDoc, frame: number, picture: Picture, ox: number,
       const [px, py] = [x - ox, y - oy];
       const v = px >= 0 && py >= 0 && px < picture.w && py < picture.h ? sign(words[py * picture.w + px]) : 0;
       const at = y * doc.w + x;
+      if (layer !== undefined) { cels[layer][at] = v; continue; }
       const top = shown.findLast((l) => cels[l][at]);
       if ((top === undefined ? 0 : cels[top][at]) === v) continue;
       if (v) cels[top ?? shown[0] ?? 0][at] = v;
@@ -130,13 +149,16 @@ const putPicture = (doc: SpriteDoc, frame: number, picture: Picture, ox: number,
     }
 };
 
+/** Which pictures were asked for, and where each belongs. */
+export interface Places { parts?: number[]; layer?: number }
 interface Delivery { w: number; h: number; pivot: { x: number; y: number }; anchors?: Record<string, Record<string, Anchor>> }
 
 /** When something was last delivered; 0 for never. */
 export const deliveredAt = (dir: string): number => { try { return statSync(join(dir, "out/result.json")).mtimeMs; } catch { return 0; } };
 
 /** The drawing with the delivered frames in it. The canvas grows when the delivery needed more room. */
-export const takeIn = (dir: string, doc: SpriteDoc, frames: readonly number[]): SpriteDoc => {
+export const takeIn = (dir: string, doc: SpriteDoc, editable: readonly number[], places: Places = {}): SpriteDoc => {
+  const frames = places.parts ?? editable;
   const result = JSON.parse(readFileSync(join(dir, "out/result.json"), "utf8")) as Delivery;
   const { pivot: p } = result;
   if (![result.w, result.h, p?.x, p?.y].every(Number.isInteger)) throw new Error("The delivery can't be read");
@@ -152,8 +174,18 @@ export const takeIn = (dir: string, doc: SpriteDoc, frames: readonly number[]): 
   const next = left || above || right || below ? resizeDoc(doc, doc.w + left + right, doc.h + above + below, left, above) : cloneDoc(doc);
   compactColors(next);
   const [ox, oy] = [next.pivot.x - p.x, next.pivot.y - p.y];
+  if (places.parts) {
+    frames.forEach((i, n) => {
+      putPicture(next, 0, pictures[n], ox, oy, i);
+      const joint = result.anchors?.[i]?.joint;
+      if (!next.layers[i].guide && Number.isFinite(joint?.x) && Number.isFinite(joint?.y)) next.layers[i] = { ...next.layers[i], joint: { x: Math.round(joint!.x) + ox, y: Math.round(joint!.y) + oy } };
+    });
+    return next;
+  }
   frames.forEach((i, n) => {
-    putPicture(next, i, pictures[n], ox, oy);
+    putPicture(next, i, pictures[n], ox, oy, places.layer);
+    /* an outfit has the points of its body */
+    if (places.layer !== undefined) return;
     for (const [key, a] of Object.entries(result.anchors?.[i] ?? {}))
       if (["hand", "shoulder", "grip"].includes(key) && Number.isFinite(a?.x) && Number.isFinite(a?.y))
         next.frames[i].anchors[key] = { x: Math.round(a.x) + ox, y: Math.round(a.y) + oy, ...(Number.isFinite(a.angle) ? { angle: Math.round(a.angle!) } : {}) };

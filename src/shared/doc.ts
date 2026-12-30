@@ -6,6 +6,15 @@ export interface Layer {
   id: string;
   name: string;
   hidden?: boolean;
+  /** Shown to draw on, but no part of the drawing: the id of the sprite it is a copy of, or "design" for a sketch of the whole. */
+  guide?: string;
+  /** What belongs on it, for whoever draws it. */
+  shows?: string;
+  /** Backgrounds: how many pixels it moves when the view moves one; 0 stands still. */
+  scroll?: number;
+  /** Things in parts: the point it turns around, and the name of the part that carries it. */
+  joint?: { x: number; y: number };
+  on?: string;
 }
 
 /** A named point that code attaches things to, such as the hand that holds a tool. */
@@ -22,6 +31,8 @@ export interface Frame {
   /** One picture per layer, bottom first. 0 is transparent, n is `colors[n - 1]`. */
   cels: Uint8Array[];
   anchors: Record<string, Anchor>;
+  /** Blocks of a terrain: which neighbours it is for, see terrain.ts. */
+  mask?: number;
 }
 
 export interface Clip {
@@ -40,6 +51,8 @@ export interface SpriteDoc {
   clips: Clip[];
   /** The point that stands on the ground. */
   pivot: { x: number; y: number };
+  /** Panels and buttons: what stays as it is at each side when it is stretched. */
+  border?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface DocWire extends Omit<SpriteDoc, "frames"> {
@@ -80,6 +93,7 @@ export const cloneFrame = (frame: Frame, id = uid()): Frame => ({
   ms: frame.ms,
   cels: frame.cels.map((c) => c.slice()),
   anchors: Object.fromEntries(Object.entries(frame.anchors).map(([k, a]) => [k, { ...a }])),
+  ...(frame.mask === undefined ? {} : { mask: frame.mask }),
 });
 
 export const cloneDoc = (doc: SpriteDoc): SpriteDoc => ({
@@ -89,6 +103,7 @@ export const cloneDoc = (doc: SpriteDoc): SpriteDoc => ({
   frames: doc.frames.map((f) => cloneFrame(f, f.id)),
   clips: doc.clips.map((c) => ({ ...c })),
   pivot: { ...doc.pivot },
+  ...(doc.border ? { border: { ...doc.border } } : {}),
 });
 
 /** All visible layers of a frame as one indexed picture. */
@@ -101,6 +116,12 @@ export const flatten = (doc: SpriteDoc, index: number, only?: number): Uint8Arra
     for (let i = 0; i < out.length; i++) if (cel[i]) out[i] = cel[i];
   });
   return out;
+};
+
+/** The drawing without what only helps to draw it; what checks look at and what is exported. */
+export const artOf = (doc: SpriteDoc): SpriteDoc => {
+  if (!doc.layers.some((l) => l.guide) || doc.layers.every((l) => l.guide)) return doc;
+  return { ...doc, layers: doc.layers.filter((l) => !l.guide), frames: doc.frames.map((f) => ({ ...f, cels: f.cels.filter((_, i) => !doc.layers[i].guide) })) };
 };
 
 /** Little-endian ABGR words, ready for `ImageData`. */
@@ -140,7 +161,7 @@ export const compactColors = (doc: SpriteDoc): void => {
 };
 
 export const isBlank = (doc: SpriteDoc): boolean =>
-  doc.frames.every((f) => f.cels.every((c) => c.every((v) => v === 0)));
+  doc.frames.every((f) => f.cels.every((c, i) => !!doc.layers[i]?.guide || c.every((v) => v === 0)));
 
 export interface Box {
   x0: number;
@@ -172,6 +193,7 @@ export const resizeDoc = (doc: SpriteDoc, w: number, h: number, dx: number, dy: 
   w,
   h,
   pivot: { x: doc.pivot.x + dx, y: doc.pivot.y + dy },
+  layers: doc.layers.map((l) => (l.joint ? { ...l, joint: { x: l.joint.x + dx, y: l.joint.y + dy } } : { ...l })),
   frames: doc.frames.map((f) => ({
     ...f,
     anchors: Object.fromEntries(
@@ -281,17 +303,24 @@ export const fromWire = (wire: DocWire): SpriteDoc => {
   if (!Array.isArray(wire.layers) || wire.layers.length < 1) throw new Error("A sprite needs a layer");
   if (!Array.isArray(wire.colors) || wire.colors.length > MAX_COLORS || wire.colors.some((c) => !/^#[0-9a-f]{6}$/.test(c)))
     throw new Error("A sprite's colours are written #rrggbb, 255 at most");
+  const whole = (...n: unknown[]) => n.every((v) => Number.isInteger(v));
+  const b = wire.border;
   return {
     w,
     h,
     colors: [...wire.colors],
-    layers: wire.layers.map((l) => ({ id: String(l.id), name: String(l.name), ...(l.hidden ? { hidden: true } : {}) })),
+    layers: wire.layers.map((l) => ({
+      id: String(l.id), name: String(l.name), ...(l.hidden ? { hidden: true } : {}), ...(l.guide ? { guide: String(l.guide) } : {}), ...(l.shows ? { shows: String(l.shows).slice(0, 2000) } : {}),
+      ...(Number.isFinite(l.scroll) ? { scroll: Math.min(4, Math.max(0, l.scroll!)) } : {}), ...(l.joint && whole(l.joint.x, l.joint.y) ? { joint: { x: l.joint.x, y: l.joint.y } } : {}), ...(l.on ? { on: String(l.on) } : {}),
+    })),
+    ...(b && whole(b.left, b.top, b.right, b.bottom) && Math.min(b.left, b.top, b.right, b.bottom) >= 0 && b.left + b.right < w && b.top + b.bottom < h ? { border: { left: b.left, top: b.top, right: b.right, bottom: b.bottom } } : {}),
     clips: (wire.clips ?? []).filter((c) => c.from >= 0 && c.to >= c.from && c.to < wire.frames.length).map((c) => ({ ...c })),
     pivot: wire.pivot ?? { x: Math.floor(w / 2), y: h - 1 },
     frames: wire.frames.map((f, index) => ({
       id: String(f.id),
       ms: Math.min(10000, Math.max(10, Number(f.ms) || 120)),
       anchors: f.anchors ?? {},
+      ...(whole(f.mask) && f.mask! >= 0 && f.mask! < 256 ? { mask: f.mask } : {}),
       cels: wire.layers.map((_, i) => {
         let text = f.cels[i] ?? "";
         const same = /^=(\d+)\.(\d+)$/.exec(text);

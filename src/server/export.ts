@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { zipSync } from "fflate";
 import { GIFEncoder } from "gifenc";
-import { colorWords, contentBox, flatten, playOrder, type SpriteDoc } from "../shared/doc.ts";
+import { artOf, colorWords, contentBox, flatten, playOrder, type SpriteDoc } from "../shared/doc.ts";
 import { hexToRgb, type Ramp } from "../shared/palette.ts";
 import { encodeFrames, encodeKeys } from "../shared/script.ts";
 import { packRects, planSheet, sheetData } from "../shared/sheet.ts";
@@ -52,22 +52,26 @@ export const buildExport = (entries: readonly Entry[], options: ExportOptions, r
     let path = stem;
     for (let n = 2; taken.has(path); n++) path = `${stem}-${n}`;
     taken.add(path);
-    return { ...e, path, name: path.slice(path.lastIndexOf("/") + 1) };
+    return { ...e, doc: artOf(e.doc), path, name: path.slice(path.lastIndexOf("/") + 1) };
   });
   const { scale } = options;
 
   for (const { doc, path, name } of named) {
     const plan = planSheet(doc, options);
+    /* a background or a thing in parts is put together by the game, so its layers always come apart */
+    const apart = (options.sheet || options.data) && doc.layers.some((l) => l.scroll !== undefined || l.joint);
+    const layerFile = (i: number) => `${path}.${i}-${fileName(doc.layers[i].name)}.png`;
     if (options.sheet) files[`${path}.png`] = sheet(doc, options);
     if (options.data) {
       const place = (i: number) => {
         const cell = plan.cells.find((c) => c.frame === i)!;
         return { x: cell.x * scale, y: cell.y * scale, w: doc.w * scale, h: doc.h * scale, ox: 0, oy: 0 };
       };
-      files[`${path}.json`] = json(sheetData([{ name, doc, place }], `${name}.png`, plan, scale));
+      files[`${path}.json`] = json(sheetData([{ name, doc, place }], `${name}.png`, plan, scale, apart ? doc.layers.map((l, i) => ({
+        name: l.name, image: layerFile(i).slice(path.length - name.length), ...(l.scroll === undefined ? {} : { scroll: l.scroll }), ...(l.joint ? { joint: { x: l.joint.x * scale, y: l.joint.y * scale } } : {}), ...(l.on ? { on: l.on } : {}),
+      })) : undefined));
     }
-    if (options.layers && doc.layers.length > 1)
-      doc.layers.forEach((layer, i) => { files[`${path}.${i}-${fileName(layer.name)}.png`] = sheet(doc, options, i); });
+    if (apart || (options.layers && doc.layers.length > 1)) doc.layers.forEach((_, i) => { files[layerFile(i)] = sheet(doc, options, i); });
     if (options.frames)
       doc.frames.forEach((_, i) => {
         const clip = doc.clips.find((c) => i >= c.from && i <= c.to);

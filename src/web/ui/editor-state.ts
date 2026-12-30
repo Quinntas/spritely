@@ -6,12 +6,14 @@
 import { createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import { blankFrame, type Clip, clipAt, cloneFrame, type DocWire, flatten, type Frame, fromWire, isBlank, type SpriteDoc, toWire } from "../../shared/doc.ts";
 import * as edit from "../../shared/edit.ts";
+import { guideOf, isOutfit, refit } from "../../shared/outfit.ts";
 import { type Piece, TURNS, withCel, withColor, withFrame } from "../../shared/edit.ts";
 import { runChecks, type Finding } from "../../shared/checks.ts";
 import { paletteColors } from "../../shared/palette.ts";
 import type { Job, SpriteFull, SpriteMeta } from "../../shared/types.ts";
 import { ApiError, get, post, put } from "../api.ts";
-import { keepDoc, project, setState, state, toast } from "../state.ts";
+import { attempt, keepDoc, project, setState, state, toast } from "../state.ts";
+import { plural } from "./parts.tsx";
 import { cropped, holds, type Selection, spread } from "./selection.ts";
 import { openDock, set, ui } from "./tools.ts";
 
@@ -27,7 +29,7 @@ export const createEditor = (id: string) => {
   const [frame, setFrameRaw] = createSignal(0);
   /** Other end of a range of frames, chosen with shift. */
   const [until, setUntil] = createSignal(0);
-  const [layer, setLayer] = createSignal(0);
+  const [layer, setLayerRaw] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
   const [selection, setSelection] = createSignal<Selection | undefined>(undefined);
   const [marks, setMarks] = createSignal<[number, number][]>([]);
@@ -48,6 +50,14 @@ export const createEditor = (id: string) => {
   const now = (): SpriteDoc => doc()!;
   const shown = () => peek()?.doc ?? doc();
 
+  /** A layer that only shows what is drawn on is never the one in hand. */
+  const setLayer = (at: number) => {
+    const layers = doc()?.layers;
+    if (!layers?.[at]?.guide) return void setLayerRaw(at);
+    const free = layers.findLastIndex((l) => !l.guide);
+    setLayerRaw(Math.max(0, free));
+    if (doc()!.frames.length && isOutfit(doc()!)) toast("The body belongs to another sprite. Draw on the layer over it.");
+  };
   const within = () => {
     const d = shown()!;
     if (frame() >= d.frames.length) setFrameRaw(d.frames.length - 1);
@@ -58,7 +68,7 @@ export const createEditor = (id: string) => {
     setDocRaw(() => next);
     flush();
     within();
-    if (layer() >= next.layers.length) setLayer(next.layers.length - 1);
+    if (layer() >= next.layers.length || next.layers[layer()].guide) setLayerRaw(Math.max(0, next.layers.findLastIndex((l) => !l.guide)));
     setTick((t) => t + 1);
     flush();
   };
@@ -81,7 +91,7 @@ export const createEditor = (id: string) => {
       adopt(next);
       if (first) {
         if (!ui.color) set({ color: next.colors[0] ?? paletteColors(project()?.palette ?? [])[0] ?? "#000000" });
-        setLayer(next.layers.length - 1);
+        setLayerRaw(Math.max(0, next.layers.findLastIndex((l) => !l.guide)));
         const { doc: _, ...info } = full;
         if (!state.sprites[id]) setState((s) => { s.sprites[id] = info; });
       }
@@ -347,7 +357,7 @@ export const createEditor = (id: string) => {
 
     /* ---- layers ---- */
     addLayer: () => { const at = layer() + 1; commit(edit.addLayer(now(), at)); setLayer(at); },
-    changeLayer: (at: number, what: { name?: string; hidden?: boolean }) => commit(edit.changeLayer(now(), at, what)),
+    changeLayer: (at: number, what: Parameters<typeof edit.changeLayer>[2]) => commit(edit.changeLayer(now(), at, what)),
     removeLayer: (at: number) => { if (now().layers.length > 1) commit(edit.removeLayer(now(), at)); },
     swapLayer: (at: number, by: 1 | -1) => {
       const to = at + by;
@@ -355,7 +365,15 @@ export const createEditor = (id: string) => {
       commit(edit.swapLayers(now(), at, to));
       setLayer(to);
     },
-    mergeDown: (at: number) => { if (at < 1) return; commit(edit.mergeDown(now(), at)); setLayer(at - 1); },
+    mergeDown: (at: number) => { if (at < 1 || now().layers[at].guide || now().layers[at - 1].guide) return; commit(edit.mergeDown(now(), at)); setLayer(at - 1); },
+
+    /** Puts an outfit on its body as that is drawn now. */
+    refit: () => attempt(async () => {
+      const g = guideOf(now());
+      const body = await get<SpriteFull>(`/sprites/${now().layers[g].guide}`).catch(() => { throw new Error("Whoever wears this is gone"); });
+      commit(refit(now(), fromWire(body.doc)));
+      toast(`On ${body.name} as it is now, ${plural(body.frames, "frame")}`);
+    }),
 
     /* ---- colours ---- */
     /** One colour for another in every frame. */

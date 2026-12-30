@@ -3,12 +3,15 @@ import { join, normalize } from "node:path";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { version } from "../../package.json";
 import type { SpriteKind } from "../shared/checks.ts";
-import { type DocWire, fromWire, MAX_SIDE, newDoc } from "../shared/doc.ts";
+import { type DocWire, fromWire, MAX_SIDE, newDoc, type SpriteDoc, uid } from "../shared/doc.ts";
 import { MAX_PARALLEL, PROVIDERS, type ProviderId } from "../shared/models.ts";
+import { outfitFor } from "../shared/outfit.ts";
 import { destinationOf, fullPath } from "../shared/places.ts";
 import { DEFAULT_PALETTE, normalizeHex, parsePalette, type Ramp } from "../shared/palette.ts";
 import { readRemarks } from "../shared/remarks.ts";
-import { type Credential, DEFAULT_EXPORT, type ExportOptions, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
+import { borderFits } from "../shared/staging.ts";
+import { type LayerPlan, LAYERS } from "../shared/templates.ts";
+import { type Credential, DEFAULT_EXPORT, type ExportOptions, type Job, type JobParams, type ModelChoice, type Project } from "../shared/types.ts";
 import { publish, subscribe } from "./bus.ts";
 import * as credentials from "./credentials.ts";
 import * as store from "./db.ts";
@@ -43,7 +46,7 @@ const ids = (body: any): string[] => {
   if (!Array.isArray(body?.ids) || body.ids.some((i: unknown) => typeof i !== "string")) throw new Bad("Nothing was chosen");
   return body.ids;
 };
-const KINDS = ["character", "creature", "item", "prop", "tile", "effect"];
+const KINDS = ["character", "creature", "item", "prop", "tile", "effect", "outfit", "background", "boss", "interface"];
 const kind = (v: unknown): SpriteKind => (KINDS.includes(v as string) ? (v as SpriteKind) : "item");
 const ramps = (v: unknown): Ramp[] => {
   if (!Array.isArray(v)) throw new Bad("That is not a palette");
@@ -155,21 +158,59 @@ on("GET /sprites/:id", ({ params: [id] }) => store.getSprite(id));
 
 interface BatchBody {
   projectId: string;
-  items: { name: string; folder?: string; kind: SpriteKind; brief?: string; w: number; h: number }[];
+  items: {
+    name: string; folder?: string; kind: SpriteKind; brief?: string; w: number; h: number;
+    /** Outfits: the sprite that wears it. */
+    wearer?: string;
+    /** Backgrounds and things in parts, back to front. */
+    layers?: LayerPlan[];
+    /** Interface: pixels at each side that stay when it is stretched; 0 when it isn't. */
+    border?: number;
+  }[];
   draw?: { choices: ModelChoice[]; variants: number; params: JobParams };
 }
+/** The empty canvas a kind of thing begins with. */
+const emptyDoc = (projectId: string, item: BatchBody["items"][number], k: SpriteKind): SpriteDoc => {
+  if (k === "outfit") {
+    const body = item.wearer ? store.getSprite(str(item.wearer)) : undefined;
+    if (!body || body.projectId !== projectId) throw new Bad(`Say who wears “${str(item.name, 80)}”`);
+    const doc = fromWire(body.doc);
+    if (doc.layers.some((l) => l.guide && l.guide !== "design")) throw new Bad(`${body.name} is an outfit itself; choose who wears it`);
+    return outfitFor(doc, body.id);
+  }
+  const doc = newDoc(int(item.w, 1, MAX_SIDE, 16), int(item.h, 1, MAX_SIDE, 16));
+  /* two rows stay free under a figure for the outline of a planted foot */
+  if (k === "character" || k === "creature" || k === "boss") doc.pivot.y = Math.max(0, doc.h - 3);
+  const plans = (Array.isArray(item.layers) && item.layers.length ? item.layers : (LAYERS[k] ?? [])).slice(0, 12);
+  if (k === "background" || k === "boss") {
+    const names = plans.map((p) => str(p?.name, 40).trim());
+    if (names.some((n) => !n) || new Set(names.map((n) => n.toLowerCase())).size < names.length) throw new Bad("Every layer needs a name of its own");
+    const lost = plans.find((p) => p.on && !names.some((n) => n.toLowerCase() === str(p.on).trim().toLowerCase()));
+    if (lost) throw new Bad(`“${lost.name}” hangs on “${lost.on}”, but there is no such part`);
+    doc.layers = [
+      ...(k === "boss" ? [{ id: uid(), name: "design", guide: "design" }] : []),
+      ...plans.map((p, i) => ({ id: uid(), name: names[i], ...(p.shows ? { shows: str(p.shows, 2000) } : {}), ...(k === "background" ? { scroll: Math.min(4, Math.max(0, Number(p.scroll ?? i / plans.length) || 0)) } : {}), ...(k === "boss" && p.on ? { on: names.find((n) => n.toLowerCase() === str(p.on).trim().toLowerCase())! } : {}) })),
+    ];
+    doc.frames[0].cels = doc.layers.map(() => new Uint8Array(doc.w * doc.h));
+  }
+  if (k === "interface" && item.border) {
+    const n = int(item.border, 0, 256, 0);
+    const border = { left: n, top: n, right: n, bottom: n };
+    if (!borderFits(border, doc.w, doc.h)) throw new Bad(`A border of ${n} pixels leaves nothing in the middle of ${doc.w}x${doc.h}`);
+    doc.border = border;
+  }
+  return doc;
+};
 on("POST /sprites/batch", ({ body }: { body: BatchBody } & any) => {
   const input = body as BatchBody;
   if (!Array.isArray(input.items) || !input.items.length) throw new Bad("Name at least one thing to draw");
   if (input.items.length > 200) throw new Bad("200 sprites at a time is the most");
   const project = store.getProject(input.projectId);
-  const made = input.items.map((item) => {
+  /* one that can't be made must not leave the others behind */
+  const docs = input.items.map((item) => emptyDoc(project.id, item, kind(item.kind)));
+  const made = input.items.map((item, i) => {
     const k = kind(item.kind);
-    const w = int(item.w, 1, MAX_SIDE, 16);
-    const h = int(item.h, 1, MAX_SIDE, 16);
-    const doc = newDoc(w, h);
-    /* two rows stay free under a figure for the outline of a planted foot */
-    if (k === "character" || k === "creature") doc.pivot.y = Math.max(0, h - 3);
+    const doc = docs[i];
     return store.createSprite({ projectId: project.id, name: str(item.name, 80).trim() || "Untitled", folder: str(item.folder, 120), kind: k, brief: str(item.brief), doc });
   });
   for (const sprite of made) publish({ type: "sprite", sprite });
@@ -181,10 +222,15 @@ const queue = (spriteIds: string[], draw: { choices: ModelChoice[]; variants: nu
   if (!Array.isArray(draw.choices) || !draw.choices.length) throw new Bad("Choose a model");
   const work = spriteIds.flatMap((spriteId) => Array.from({ length: int(draw.variants, 1, 8, 1) }).flatMap(() => draw.choices.map((choice) => ({ spriteId, choice }))));
   if (work.length > 600) throw new Bad("That is more than 600 drawings at once. Choose fewer.");
-  const kindOf = ["draw", "edit", "animate", "inbetween", "fix"].includes(draw.kind ?? "") ? (draw.kind as "draw") : "draw";
+  const kindOf: Job["kind"] = ["draw", "edit", "animate", "inbetween", "fix"].includes(draw.kind ?? "") ? (draw.kind as Job["kind"]) : "draw";
   const p = draw.params ?? ({} as JobParams);
   const remarks = readRemarks(p.remarks);
-  const params: JobParams = { ...p, instructions: str(p.instructions), passes: int(p.passes, 0, 4, 1), remarks: remarks.length ? remarks : undefined };
+  const params: JobParams = { ...p, instructions: str(p.instructions), passes: int(p.passes, 0, 4, 1), remarks: remarks.length ? remarks : undefined, layer: str(p.layer, 80) || undefined, fit: p.fit === "program" ? "program" : undefined };
+  for (const id of new Set(spriteIds)) {
+    const { name, doc } = store.getSprite(id);
+    if (doc.layers.some((l) => l.guide && l.guide !== "design") && (kindOf === "animate" || kindOf === "inbetween")) throw new Bad(`${name} is an outfit and has the frames of whoever wears it. Add the movement there, then fetch the body again.`);
+    if (params.layer && !doc.layers.some((l) => !l.guide && l.name.toLowerCase() === params.layer!.toLowerCase())) throw new Bad(`${name} has no layer “${params.layer}”; it has ${doc.layers.filter((l) => !l.guide).map((l) => l.name).join(", ")}`);
+  }
   return work.map(({ spriteId, choice }) => jobs.enqueue({ spriteId, kind: kindOf, params, choice }));
 };
 

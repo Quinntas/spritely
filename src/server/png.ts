@@ -109,9 +109,9 @@ export const paint = (target: Picture, px: Uint8Array, w: number, h: number, wor
 };
 
 /** One frame alone, on clear ground. */
-export const framePicture = (doc: SpriteDoc, frame: number, scale = 1): Uint8Array => {
+export const framePicture = (doc: SpriteDoc, frame: number, scale = 1, layer?: number): Uint8Array => {
   const out = blankPicture(doc.w * scale, doc.h * scale);
-  paint(out, flatten(doc, frame), doc.w, doc.h, colorWords(doc.colors), 0, 0, scale);
+  paint(out, flatten(doc, frame, layer), doc.w, doc.h, colorWords(doc.colors), 0, 0, scale);
   return encodePng(out);
 };
 

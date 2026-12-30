@@ -4,13 +4,15 @@ import type { SpriteKind } from "../../shared/checks.ts";
 import { type Clip, fromWire, type LoopMode, MAX_SIDE } from "../../shared/doc.ts";
 import { setCanvas } from "../../shared/edit.ts";
 import { nameOfColor, paletteColors } from "../../shared/palette.ts";
+import { guessJoint } from "../../shared/parts.ts";
+import { borderFits, usualBorder } from "../../shared/staging.ts";
 import type { SpriteFull } from "../../shared/types.ts";
 import { get, patch, post } from "../api.ts";
-import { attempt, folders, project } from "../state.ts";
+import { attempt, folders, project, toast } from "../state.ts";
 import { SpriteView } from "../view.tsx";
 import { KIND_LABELS } from "./draw-dialog.tsx";
 import type { EditorState } from "./editor-state.ts";
-import { Dialog, Field, NumberInput, plural, Segments } from "./parts.tsx";
+import { Check, Dialog, Field, NumberInput, plural, Segments } from "./parts.tsx";
 import type { Menu } from "./popup.tsx";
 import { ui } from "./tools.ts";
 
@@ -39,8 +41,11 @@ export const Details = (props: { editor: EditorState; onClose: () => void }) => 
   const [ground, setGround] = createSignal(start.pivot.y);
   const [middle, setMiddle] = createSignal(start.pivot.x);
   const meta = (what: object) => void attempt(() => patch("/sprites", { ids: [e.id], patch: what }));
+  const [border, setBorder] = createSignal(start.border);
   const done = () => {
+    if (border() && !borderFits(border()!, ...size())) return void toast("The border leaves nothing in the middle to repeat");
     let next = setCanvas(doc(), ...size());
+    if (JSON.stringify(border()) !== JSON.stringify(next.border)) next = { ...next, border: border() };
     const pivot = { x: middle() === doc().pivot.x ? next.pivot.x : middle(), y: ground() === doc().pivot.y ? next.pivot.y : ground() };
     if (pivot.x !== next.pivot.x || pivot.y !== next.pivot.y) next = { ...next, pivot };
     e.commit(next);
@@ -60,6 +65,12 @@ export const Details = (props: { editor: EditorState; onClose: () => void }) => 
           <Field label="Ground row" hint="Where the feet stand"><NumberInput min={0} max={MAX_SIDE - 1} value={ground()} onChange={setGround} /></Field>
           <Field label="Middle column"><NumberInput min={0} max={MAX_SIDE - 1} value={middle()} onChange={setMiddle} /></Field>
         </div>
+        <Show when={e.meta()?.kind === "interface"}>
+          <Check checked={!!border()} onChange={(on) => setBorder(on ? usualBorder(...size()) : undefined)}>Can be stretched<small>What lies between these borders repeats</small></Check>
+          <Show when={border()}>{(b) => (
+            <div class="pair"><For each={["left", "top", "right", "bottom"] as const}>{(side) => <Field label={side[0].toUpperCase() + side.slice(1)}><NumberInput min={0} max={MAX_SIDE} value={b()[side]} suffix="px" onChange={(n) => setBorder({ ...b(), [side]: n })} /></Field>}</For></div>
+          )}</Show>
+        </Show>
       </div>
     </Dialog>
   );
@@ -80,11 +91,35 @@ export const ClipDialog = (props: { editor: EditorState; clip: Clip; onClose: ()
 };
 
 export const LayerDialog = (props: { editor: EditorState; at: number; onClose: () => void }) => {
-  const [name, setName] = createSignal(untrack(() => props.editor.doc()!.layers[props.at].name));
-  const done = () => { if (name().trim()) props.editor.changeLayer(props.at, { name: name().trim() }); props.onClose(); };
+  const layers = untrack(() => props.editor.doc()!.layers);
+  const start = untrack(() => layers[props.at]);
+  const kind = untrack(() => props.editor.meta()?.kind);
+  const [name, setName] = createSignal(start.name);
+  const [shows, setShows] = createSignal(start.shows ?? "");
+  const [scroll, setScroll] = createSignal(start.scroll ?? 1);
+  const [on, setOn] = createSignal(start.on ?? "");
+  const [joint, setJoint] = createSignal(start.joint ?? untrack(() => (kind === "boss" ? guessJoint(props.editor.doc()!, props.at) : { x: 0, y: 0 })));
+  const layered = !start.guide && (kind === "background" || kind === "boss");
+  const done = () => {
+    const taken = layers.some((l) => l !== start && l.name.toLowerCase() === name().trim().toLowerCase());
+    if (taken && layered) return void toast("Another layer has that name");
+    if (name().trim()) props.editor.changeLayer(props.at, { name: name().trim(), ...(layered ? { shows: shows().trim() || undefined } : {}), ...(layered && kind === "background" ? { scroll: scroll() } : {}), ...(layered && kind === "boss" ? { on: on() || undefined, joint: joint() } : {}) });
+    props.onClose();
+  };
   return (
     <Dialog title="Layer" onClose={props.onClose} footer={<button type="button" class="primary" onClick={done}>Save</button>}>
-      <form onSubmit={(e) => { e.preventDefault(); done(); }}><Field label="Name"><input autofocus value={name()} onInput={(e) => setName(e.currentTarget.value)} /></Field></form>
+      <form onSubmit={(e) => { e.preventDefault(); done(); }}><div class="stack">
+        <Field label="Name"><input autofocus value={name()} onInput={(e) => setName(e.currentTarget.value)} /></Field>
+        <Show when={layered}><Field label="What belongs on it" hint="A model hears this when it draws the layer"><textarea rows={2} value={shows()} onInput={(e) => setShows(e.currentTarget.value)} /></Field></Show>
+        <Show when={layered && kind === "background"}><Field label="Speed" hint="Pixels it moves when the view moves one. 0 stands still, 1 goes with the ground."><input type="number" min={0} max={4} step={0.05} value={scroll()} onInput={(e) => setScroll(Math.min(4, Math.max(0, Number(e.currentTarget.value) || 0)))} /></Field></Show>
+        <Show when={layered && kind === "boss"}>
+          <Field label="Hangs on"><select value={on()} onChange={(e) => setOn(e.currentTarget.value)}><option value="">Nothing</option><For each={layers.filter((l) => l !== start && !l.guide)}>{(l) => <option value={l.name} selected={l.name === on()}>{l.name}</option>}</For></select></Field>
+          <div class="pair">
+            <Field label="Turns around, column"><NumberInput min={0} max={MAX_SIDE - 1} value={joint().x} onChange={(x) => setJoint({ ...joint(), x })} /></Field>
+            <Field label="Row"><NumberInput min={0} max={MAX_SIDE - 1} value={joint().y} onChange={(y) => setJoint({ ...joint(), y })} /></Field>
+          </div>
+        </Show>
+      </div></form>
     </Dialog>
   );
 };

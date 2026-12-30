@@ -21,6 +21,8 @@ export interface PainterOptions {
   editable?: ReadonlySet<number>;
   /** The script may add frames after the last one. */
   grow?: boolean;
+  /** Only this layer is drawn on, whatever the script says. */
+  layer?: number;
 }
 
 export class Painter {
@@ -39,7 +41,7 @@ export class Painter {
 
   constructor(doc: SpriteDoc, private readonly options: PainterOptions = {}) {
     this.doc = doc;
-    this.layer = doc.layers.length - 1;
+    this.layer = options.layer ?? Math.max(0, doc.layers.findLastIndex((l) => !l.guide));
     this.all = paletteColors(options.ramps ?? []);
     if (options.editable?.size) this.frame = Math.min(...options.editable);
   }
@@ -176,8 +178,10 @@ export class Painter {
       }
       case "layer": {
         const wanted = args.join(" ").toLowerCase();
+        if (this.options.layer !== undefined) return;
         const found = doc.layers.findIndex((l) => l.name.toLowerCase() === wanted);
-        if (found >= 0) this.layer = found;
+        if (doc.layers[found]?.guide) this.warn(`the layer "${wanted}" only shows what is drawn on and stays as it is`);
+        else if (found >= 0) this.layer = found;
         else if (wanted && doc.layers.length < 12) {
           doc.layers.push({ id: uid(), name: wanted });
           for (const f of doc.frames) f.cels.push(new Uint8Array(doc.w * doc.h));
@@ -219,7 +223,9 @@ export class Painter {
         const source = doc.frames[ints[0]];
         if (!source) return this.warn(`"${text}": there is no such frame to copy`);
         const target = doc.frames[this.frame];
-        doc.frames[this.frame] = { ...cloneFrame(source, target.id), ms: target.ms };
+        /* the body under an outfit is another one in every frame */
+        const cels = source.cels.map((c, i) => (doc.layers[i].guide || (this.options.layer !== undefined && i !== this.options.layer) ? target.cels[i] : c.slice()));
+        doc.frames[this.frame] = { ...cloneFrame(source, target.id), cels, ms: target.ms, ...(doc.layers.some((l) => l.guide) ? { anchors: target.anchors } : {}) };
         return;
       }
       case "move": {
@@ -323,7 +329,7 @@ export const encodeKeys = (doc: SpriteDoc, ramps: readonly Ramp[]): string =>
   Object.entries(signsFor(doc)).map(([sign, hex]) => `@key ${sign} ${nameOfColor(ramps, hex) ?? hex}`).join("\n");
 
 /** Writes frames in the drawing language. */
-export const encodeFrames = (doc: SpriteDoc, frames: readonly number[]): string => {
+export const encodeFrames = (doc: SpriteDoc, frames: readonly number[], only?: number): string => {
   /* more colours than signs: the rest is read as the nearest one that has a sign */
   const signed = doc.colors.slice(0, SIGNS.length);
   const sign = doc.colors.map((hex, i) => SIGNS[i] ?? SIGNS[signed.indexOf(nearestColor(hex, signed))]);
@@ -332,6 +338,7 @@ export const encodeFrames = (doc: SpriteDoc, frames: readonly number[]): string 
     if (!frame) return [];
     const out = [`@frame ${index} ms=${frame.ms}`];
     frame.cels.forEach((cel, layer) => {
+      if (only !== undefined && layer !== only) return;
       if (doc.layers.length > 1) {
         if (cel.every((v) => v === 0)) return;
         out.push(`@layer ${doc.layers[layer].name}`);

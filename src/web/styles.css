@@ -374,6 +374,8 @@ textarea.fit.tall { min-height: 5lh; padding-block: 5px; }
 .take.rejected { opacity: .65; }
 .take .row { gap: 4px; }
 .take button:not(.take-picture) { padding: 0 7px; }
+.laid-stage { display: grid; place-items: center; min-height: 160px; padding: 8px; background: var(--stage); border: 1px solid var(--edge); overflow: hidden; }
+.laid { width: 100%; height: auto; }
 .from-take { display: flex; align-items: center; gap: 8px; padding: 6px; background: var(--accent-soft); }
 .from-take span { flex: 1; }
 .findings { display: flex; flex-direction: column; gap: 2px; }
@@ -417,6 +419,7 @@ details.small > summary { font-weight: 400; color: var(--muted); }
 .layer.on { background: var(--accent-soft); }
 .layer .icon-button { min-height: 22px; }
 .layer-name { flex: 1; min-width: 0; min-height: 22px; justify-content: flex-start; background: none !important; border: 0; box-shadow: none !important; padding: 0 4px; overflow: hidden; }
+.layer.guide .layer-name { font-style: italic; color: var(--muted); }
 .layer-name[aria-pressed="true"] { font-weight: 600; color: var(--accent-text); }
 .cel { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: grid; place-items: center; min-height: 22px; cursor: pointer; touch-action: pan-x; }
 .cel::before { content: ""; width: 7px; height: 7px; border: 1px solid var(--lit); }

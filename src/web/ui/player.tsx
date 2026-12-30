@@ -1,11 +1,13 @@
 /** The sprite as the game shows it: moving, at real size, holding something, or repeated as ground. */
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { type Clip, contentBox, flatten, playOrder, type SpriteDoc } from "../../shared/doc.ts";
+import { isBackground, staged } from "../../shared/staging.ts";
 import { docOf, needDoc, sprites, state } from "../state.ts";
 import { frameAt, onClock, pictureOf, still, wholeScale } from "../view.tsx";
 import { BACKDROPS } from "./canvas.tsx";
 import { IconButton } from "./parts.tsx";
 import { type Backdrop, set, toggle, ui } from "./tools.ts";
+import { imageOf } from "./world.tsx";
 
 /** Turns a held thing in whole pixels around its grip. */
 export const turned = (item: SpriteDoc, degrees: number, grip: { x: number; y: number }): { image: ImageData; reach: number } => {
@@ -39,8 +41,12 @@ export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick
   const holds = createMemo(() => props.doc.frames.some((f) => f.anchors.hand));
   createEffect(() => [held(), state.sprites[held()]?.rev] as const, ([id, rev]) => { if (id && rev) needDoc(id, rev); });
   /* whole steps, and smaller than life only when real size has no room */
+  /* ground out of blocks, a background that passes by, a panel at several sizes: as large as that comes out */
+  const whole = createMemo(() => { void props.tick; return staged(props.doc, 0); });
+  const across = () => whole()?.w ?? props.doc.w, down = () => whole()?.h ?? props.doc.h;
+  const passes = () => isBackground(props.doc);
   const phone = matchMedia("(max-width: 800px)").matches;
-  const most = () => Math.min((phone ? 122 : 300) / props.doc.w, (phone ? 110 : 200) / props.doc.h);
+  const most = () => Math.min((phone ? 122 : 300) / across(), (phone ? 110 : 200) / down());
   const scale = () => (most() < wholeScale(1) ? most() : Math.min(wholeScale(size()), wholeScale(most())));
   const [ready, setReady] = createSignal(false);
   onSettled(() => { setReady(true); });
@@ -51,6 +57,16 @@ export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick
       if (!on) return;
       const g = canvas.getContext("2d")!;
       const range = clip ?? { from: 0, to: doc.frames.length - 1, loop: "loop" as const };
+      const set = staged(doc, 0);
+      if (set) {
+        canvas.width = set.w; canvas.height = set.h;
+        const put = (frame: number, at: number) => g.putImageData(imageOf(staged(doc, frame, at)!, doc.colors), 0, 0);
+        const here = fixed >= 0 ? Math.min(fixed, doc.frames.length - 1) : range.from;
+        if (!isBackground(doc) || fixed >= 0) return put(here, 0);
+        /* the view walks through the world at 40 pixels a second */
+        let last = -1;
+        return onClock((now) => { const at = Math.floor(now / 25); if (at !== last) { put(0, at); last = at; } });
+      }
       const order = playOrder(range).filter((i) => i < doc.frames.length);
       const grip = item ? gripOf(item) : undefined;
       const part = document.createElement("canvas");
@@ -93,12 +109,12 @@ export const Player = (props: { doc: SpriteDoc; clip?: Clip; frame: number; tick
     bar.addEventListener("pointermove", move);
     bar.addEventListener("lostpointercapture", () => bar.removeEventListener("pointermove", move), { once: true });
   };
-  const moving = () => (props.clip ? props.clip.to > props.clip.from : props.doc.frames.length > 1);
+  const moving = () => (whole() ? passes() : props.clip ? props.clip.to > props.clip.from : props.doc.frames.length > 1);
   return (
-    <div class="player" style={{ translate: `${place()[0]}px ${place()[1]}px`, width: `${Math.max(phone ? 124 : 164, Math.ceil(props.doc.w * scale()) + 2)}px` }}>
+    <div class="player" style={{ translate: `${place()[0]}px ${place()[1]}px`, width: `${Math.max(phone ? 124 : 164, Math.ceil(across() * scale()) + 2)}px` }}>
       <div class="window-bar" onPointerDown={drag}><span class="grow">Preview</span><IconButton icon="close" label="Close the preview (F7)" onClick={() => toggle("preview")} /></div>
       <div class="player-stage" style={{ background: BACKDROPS[ui.backdrop][0] }}>
-        <canvas ref={(el) => { canvas = el; }} class={{ pixels: scale() >= wholeScale(1) }} style={{ width: `${props.doc.w * scale()}px`, height: `${props.doc.h * scale()}px` }} role="img" aria-label="Preview" />
+        <canvas ref={(el) => { canvas = el; }} class={{ pixels: scale() >= wholeScale(1) }} style={{ width: `${across() * scale()}px`, height: `${down() * scale()}px` }} role="img" aria-label="Preview" />
       </div>
       <div class="row">
         <Show when={moving()}><IconButton icon={playing() ? "pause" : "play"} label={playing() ? "Pause" : "Play"} onClick={() => setPlaying(!playing())} /></Show>

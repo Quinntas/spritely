@@ -70,6 +70,10 @@ export interface JobParams {
   /** Times the model looks at its own drawing and corrects it. */
   passes: number;
   referenceIds?: string[];
+  /** Only this layer, by its name. */
+  layer?: string;
+  /** Outfits: who puts it on the other frames. A program does it at once and free; a model then corrects each frame. */
+  fit?: "program" | "model";
   /** Places marked on the picture, with what is wrong there. */
   remarks?: Remark[];
 }

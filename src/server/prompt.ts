@@ -59,6 +59,10 @@ const KINDS: Record<SpriteKind, string> = {
   prop: "an object standing in the world",
   tile: "a repeating ground or wall tile: fill the whole canvas, the left edge continues at the right and the top at the bottom, with no single mark that would show as a pattern when repeated",
   effect: "an effect: bright, readable for a moment, clear background",
+  outfit: "clothing or armour, drawn over somebody who is finished. The body lies under it as a guide and is no part of the drawing: draw only what is worn, everything else stays clear",
+  background: "the background of a game seen from the side, in layers that move at different speeds. Every layer repeats across: its right edge continues at its left one. No ground to stand on, no people, nothing that looks like something to pick up",
+  boss: "a large, dangerous creature made of separate parts that a program moves. Every part is drawn whole on a layer of its own, also where another part covers it, and all parts together make the creature",
+  interface: "a piece of a game's interface, flat and seen straight from the front: clear edges, room for content, no text and no letters",
 };
 
 export const frameList = (frames: readonly number[]): string =>
@@ -103,7 +107,19 @@ export interface Task {
   turnedDown: string[];
   /** Places the person marked, with what is wrong there. */
   remarks?: Remark[];
+  /** The layer the drawing goes on; everything else stays. */
+  layer?: number;
+  /** Layers that are drawn one after the other, each as a picture of its own. */
+  parts?: number[];
 }
+
+/** What a layer is for, as one line. */
+export const aboutLayer = (task: Pick<Task, "doc" | "kind">, at: number): string => {
+  const l = task.doc.layers[at];
+  if (l.guide === "design") return "the whole creature with all its parts, as the plan the parts are taken from";
+  const last = task.kind === "background" && at === 0 ? "fills every pixel" : task.kind === "background" ? "clear everywhere else" : "";
+  return [`only “${l.name}”${l.shows ? `: ${l.shows}` : ""}`, l.on ? `it hangs on “${l.on}”` : "", l.scroll !== undefined ? `moves ${l.scroll} pixels when the view moves one` : "", last].filter(Boolean).join("; ");
+};
 
 /** What the thing is, its canvas, and what every frame shows. `commands` adds what only a model that writes drawing commands needs. */
 export const taskText = (task: Task, commands = true): string => {
@@ -113,9 +129,13 @@ export const taskText = (task: Task, commands = true): string => {
     `# Task\n${task.name}: ${KINDS[task.kind]}.`,
     task.brief.trim(),
     `Canvas ${doc.w}x${doc.h} (x 0-${doc.w - 1}, y 0-${doc.h - 1}), ${doc.frames.length} frame${doc.frames.length > 1 ? "s" : ""}.`,
-    task.kind === "tile" ? "" : task.kind === "effect" || task.kind === "item" ? "Centre it with a clear margin of at least one pixel." : `The lowest pixels stand on row ${ground}; the body's middle is at x ${doc.pivot.x}.`,
+    task.kind === "tile" || task.kind === "background" ? ""
+      : task.kind === "outfit" ? "It sits on the body exactly as worn, frame by frame: what covers an arm moves with the arm. It may stand out from the body by a pixel or two."
+      : task.kind === "interface" ? (doc.border ? `It fills the canvas. The game stretches it: the outer ${doc.border.left} pixels at the left, ${doc.border.right} at the right, ${doc.border.top} at the top and ${doc.border.bottom} at the bottom stay as they are, and what lies between is repeated, so there every row and column must continue evenly, without a single mark. Ornaments belong into the corners. Every frame has exactly the same outer shape.` : "Centre it; every frame has the same outer shape.")
+      : task.kind === "effect" || task.kind === "item" ? "Centre it with a clear margin of at least one pixel." : `The lowest pixels stand on row ${ground}; the body's middle is at x ${doc.pivot.x}.`,
     task.kind === "character" && project.figure ? `Standing, the person covers rows ${ground - project.figure + 1} to ${ground}, exactly ${project.figure} rows.` : "",
-    commands && doc.layers.length > 1 ? `Layers, bottom first: ${doc.layers.map((l) => l.name).join(", ")}. Switch with "@layer name".` : "",
+    doc.layers.length > 1 && ["background", "boss"].includes(task.kind) ? `Layers, back to front:\n${doc.layers.flatMap((l, i) => (l.guide ? [] : [`- ${l.name}: ${aboutLayer(task, i)}`])).join("\n")}` : "",
+    commands && doc.layers.length > 1 && task.layer === undefined ? `Layers, bottom first: ${doc.layers.map((l) => l.name).join(", ")}. Switch with "@layer name".${doc.layers.some((l) => l.guide && l.guide !== "design") ? ` "${doc.layers.find((l) => l.guide)!.name}" is the body and can't be changed.` : ""}` : "",
   ].filter(Boolean);
   if (task.plan.length)
     spec.push("Frame plan:\n" + task.plan.map((c) => `${c.name} (${c.loop === "loop" ? "loops" : c.loop === "once" ? "plays once" : "back and forth"}, ${c.ms} ms a frame)\n${c.frames.map((f, i) => `  frame ${c.at + i}: ${f}`).join("\n")}`).join("\n"));
@@ -142,12 +162,15 @@ export const buildParts = (task: Task): Part[] => {
   text(taskText(task));
 
   const filled = (i: number) => flatten(doc, i).some((v) => v !== 0);
+  /* a large picture in many layers would fill the whole request with letters */
+  const words = doc.w * doc.h * layersShown(doc, task.layer);
   const known = [...new Set([...task.context, ...editable])].filter((i) => doc.frames[i] && filled(i)).sort((a, b) => a - b);
   if (known.length) {
     const all = doc.frames.map((_, i) => i).filter(filled);
     text(`# The drawing now (${all.length} frame${all.length > 1 ? "s" : ""}, numbers above each, a thin line every 8 pixels that is not part of it)`);
     parts.push({ type: "image", png: contactSheet(doc, all.length > 40 ? known : all) });
-    text(`The same as text. These signs are already defined for you.\n${encodeKeys(doc, project.palette)}\n${encodeFrames(doc, known)}`);
+    if (words <= 60_000) text(`The same as text. These signs are already defined for you.\n${encodeKeys(doc, project.palette)}\n${encodeFrames(doc, known)}`);
+    else text(`It is too large to write out here. These signs are already defined for you.\n${encodeKeys(doc, project.palette)}`);
   }
 
   const remarks = task.remarks ?? [];
@@ -158,7 +181,9 @@ export const buildParts = (task: Task): Part[] => {
     text(told);
   }
 
-  if (task.mode === "draw") text(`# Do this\nDraw frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}.${task.context.length ? ` ${editable.length > 1 ? "They start as copies" : "It starts as a copy"} of frame ${task.context[0]}, so change only what moves.` : ""}${known.length ? " Keep the same character or thing, colours and size as in the finished frames; copy from them where you can." : ""}${task.instructions ? `\n${task.instructions}` : ""}`);
+  if (task.layer !== undefined && task.mode !== "review")
+    text(`# The layer\nYou draw on the layer “${doc.layers[task.layer].name}” and nothing else: ${aboutLayer(task, task.layer)}. The other layers are finished or come later; the picture shows them so that yours fits, don't draw them again.${doc.w * doc.h > 20_000 ? " The canvas is large: build it from @rect, @ellipse, @line and short blocks of @rows at their place, not pixel by pixel." : ""}`);
+  if (task.mode === "draw") text(`# Do this\nDraw frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}.${task.context.length && task.kind === "outfit" ? ` A program carried the outfit over from frame ${task.context[0]} along the way the body moves. Make each frame right: it covers the same parts of the body as there, nothing floats, tears or stretches.` : task.context.length ? ` ${editable.length > 1 ? "They start as copies" : "It starts as a copy"} of frame ${task.context[0]}, so change only what moves.` : ""}${known.length ? " Keep the same character or thing, colours and size as in the finished frames; copy from them where you can." : ""}${task.instructions ? `\n${task.instructions}` : ""}`);
   if (task.mode === "edit") text(`# Do this\n${[remarks.length ? `Put right what the ${remarks.length > 1 ? `${remarks.length} remarks` : "remark"} above ask${remarks.length > 1 ? "" : "s"} for, at the marked place${remarks.length > 1 ? "s" : ""}, and leave everything else as it is.` : "", task.instructions].filter(Boolean).join("\n") || "Draw a better version: clearer silhouette, richer shading, cleaner clusters. Keep what already works."}\nChange only frame${editable.length > 1 ? "s" : ""} ${frameList(editable)}. Small changes: use @px, @move and "~" and leave the rest alone. When much changes, write the whole frame again.`);
   if (task.mode === "inbetween") text(`# Do this\nFrame${editable.length > 1 ? "s" : ""} ${frameList(editable)} lie${editable.length > 1 ? "" : "s"} between finished drawings. A program put a rough guess there. Make each a clean drawing halfway in the movement: parts whole, limbs at full length, outline closed, no scattered pixels.${task.instructions ? `\n${task.instructions}` : ""}`);
   if (task.mode === "review") {
@@ -168,6 +193,9 @@ export const buildParts = (task: Task): Part[] => {
   }
   return parts;
 };
+
+/** How many layers would be written out. */
+const layersShown = (doc: SpriteDoc, layer?: number): number => (layer !== undefined && !doc.layers.some((l) => l.guide) ? 1 : doc.layers.filter((_, i) => doc.frames.some((f) => f.cels[i].some((v) => v))).length);
 
 const reviewText = (findings: readonly Finding[], editable: readonly number[], wish: string): string => `# Do this
 Look at the picture above as a strict art director, at real size and enlarged. Compare it with the task${wish ? ` ("${wish}")` : ""} and the game's look. Is it clearly the thing at first glance? Are proportions, face, hands and feet right? Is the light consistent, is there enough contrast, are edges clean? Between frames, does anything jump, stretch or change colour?

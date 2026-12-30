@@ -76,6 +76,51 @@ test("nothing is drawn before the project has a look, and nothing is left behind
   expect(model.requests.length).toBe(0);
 });
 
+const swatch = async (name: string, colors: string[]) => {
+  const [{ id }] = await use("create_sprites", { project: "Ground", items: [{ name, kind: "tile", width: 16, height: 16, folder: "ground" }] });
+  await use("draw_pixels", { sprite: id, script: `@key a ${colors[0]} b ${colors[1]}\n@rect 0 0 16 16 a\n@px b 2,3 3,3 9,10 10,10 13,5 13,6 5,12\n` });
+  return id as string;
+};
+test("an agent makes ground, clothes, a panel and a boss without a model", async () => {
+  await use("create_project", { name: "Ground", folder: game, export_path: "world", style: "Bright caves" });
+  const [earth, grass] = [await swatch("Earth", ["#7a5230", "#5a3a22"]), await swatch("Grass", ["#439136", "#66b84a"])];
+  const made = await raw("make_blocks", { fill: earth, edge: grass, name: "Earth with grass" });
+  expect(made.content.map((c: any) => c.type)).toEqual(["image", "text"]);
+  const blocks = JSON.parse(made.content[1].text);
+  expect(blocks).toMatchObject({ frames: 47, kind: "tile", folder: "ground", size: "16x16" });
+  expect((await raw("view_sprite", { sprite: blocks.id, frames: [0], in_the_game: true })).content.map((c: any) => c.type)).toEqual(["image", "image", "text"]);
+  await expect(use("make_blocks", { fill: "nothing" })).rejects.toThrow();
+
+  const [person] = await use("create_sprites", { project: "Ground", items: [{ name: "Miner", kind: "character", width: 24, height: 32 }] });
+  await use("draw_pixels", { sprite: person.id, script: "@key s #e0a070 c #3060a0\n@rect 8 4 7 7 s\n@rect 7 11 9 18 c\n" });
+  const [helmet] = await use("create_sprites", { project: "Ground", items: [{ name: "Helmet", kind: "outfit", wearer: person.id }] });
+  await use("draw_pixels", { sprite: helmet.id, script: "@key m #c0c8d0\n@rect 7 3 9 4 m\n" });
+  /* the miner learns to nod; the helmet goes along */
+  await use("edit_sprite", { sprite: person.id, steps: [{ do: "duplicate_frames", from: 0 }, { do: "nudge", from: 1, y: 1 }, { do: "set_clip", name: "nod", from: 0, to: 1 }] });
+  expect(await use("refit_outfit", { sprite: helmet.id })).toMatchObject({ frames: 2, findings: [], clips: [{ name: "nod", from: 0, to: 1 }] });
+  await expect(use("edit_sprite", { sprite: helmet.id, steps: [{ do: "remove_layer", layer: "body" }] })).rejects.toThrow("belongs to another sprite");
+  await expect(use("refit_outfit", { sprite: person.id })).rejects.toThrow("is no outfit");
+
+  const [boss] = await use("create_sprites", { project: "Ground", items: [{ name: "Golem", kind: "boss", width: 64, height: 64, layers: [{ name: "body", shows: "stone" }, { name: "arm", on: "body" }] }] });
+  await use("draw_pixels", { sprite: boss.id, script: "@key a #808080 b #a06040\n@layer body\n@rect 22 20 20 40 a\n@layer arm\n@rect 38 26 16 6 b\n" });
+  const moved = await use("edit_sprite", { sprite: boss.id, steps: [{ do: "set_layer", layer: "arm", x: 40, y: 29, shows: "long" }] });
+  expect(moved.layers[2]).toEqual({ name: "arm", shows: "long", on: "body", joint: { x: 40, y: 29 } });
+  expect(await use("move_parts", { sprite: boss.id, motion: "strike", part: "arm" })).toMatchObject({ frames: 8, clips: [{ name: "strike", from: 1, to: 7, loop: "once" }] });
+  expect((await use("move_parts", { sprite: boss.id, name: "wave", poses: [{ parts: [{ part: "arm", angle: -30 }] }, { parts: [{ part: "arm", angle: 10 }] }] })).clips).toHaveLength(2);
+  await expect(use("move_parts", { sprite: boss.id, motion: "strike", part: "tail" })).rejects.toThrow('no part "tail"');
+
+  const [panel] = await use("create_sprites", { project: "Ground", items: [{ name: "Panel", kind: "interface", width: 24, height: 24, border: 6 }] });
+  expect((await use("edit_sprite", { sprite: panel.id, steps: [{ do: "set_border", border: 8 }] })).border).toEqual({ left: 8, top: 8, right: 8, bottom: 8 });
+  await expect(use("edit_sprite", { sprite: panel.id, steps: [{ do: "set_border", border: 12 }] })).rejects.toThrow("leaves nothing");
+
+  await use("export_sprites", { project: "Ground" });
+  const read = async (path: string) => JSON.parse(await use("read_project_file", { project: "Ground", path }).then((t) => (typeof t === "string" ? t : JSON.stringify(t))));
+  expect((await read("world/ground/earth-with-grass.json")).meta.terrains["earth-with-grass"].frames).toHaveLength(256);
+  expect((await read("world/golem.json")).meta.layers.map((l: any) => l.image)).toEqual(["golem.0-body.png", "golem.1-arm.png"]);
+  for (const file of ["world/golem.1-arm.png", "world/helmet.png"]) expect(existsSync(join(game, file))).toBe(true);
+  await use("delete_project", { project_id: (await use("list_projects")).find((p: any) => p.name === "Ground").id });
+}, 20_000);
+
 test("a configured project draws; its look reaches the model, and so does the number at the same time", async () => {
   const made = await use("create_project", { name: "Harbour", folder: game, export_path: "art", style: "Foggy harbour at night", palette: "wood: #2a1a10 #5a3a20 #8a6030\nskin: #402010 #805030 #b07850 #d0a070 #f0d0a0\nblue: #101830 #203060 #3050a0 #6090e0", figure: 26, rules: ["No pure black"] });
   expect(made.configured).toBe(true);
@@ -154,7 +199,7 @@ test("an agent draws and changes a sprite itself, all steps or none", async () =
   const after = await use("edit_sprite", { sprite, steps: [
     { do: "set_clip", name: "row", from: 0, to: 1, loop: "pingpong" }, { do: "in_between", from: 0 }, { do: "resize_canvas", width: 12, height: 10 }, { do: "recolor", color: "wood1", new_color: "blue2" }, { do: "add_layer", new_name: "light" }, { do: "set_pivot", x: 5 },
   ] });
-  expect(after).toMatchObject({ size: "12x10", frames: 3, clips: [{ name: "row", from: 0, to: 2, loop: "pingpong" }], layers: ["main", "light"], pivot: { x: 5, y: 9 } });
+  expect(after).toMatchObject({ size: "12x10", frames: 3, clips: [{ name: "row", from: 0, to: 2, loop: "pingpong" }], layers: [{ name: "main" }, { name: "light" }], pivot: { x: 5, y: 9 } });
   expect(await use("read_pixels", { sprite })).toContain("@key a blue2");
   const versions = await use("list_versions", { sprite });
   await use("restore_version", { version: versions[0].version });

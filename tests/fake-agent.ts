@@ -68,17 +68,19 @@ else {
   if (mode !== "nothing" || resumed) {
     const task = JSON.parse(readFileSync("task.json", "utf8"));
     /* the first delivery is three rows too short, and needs two more columns at the left */
-    const short = resumed ? 0 : 3, left = 2;
+    const short = resumed ? 0 : 3, left = task.alone ? 0 : 2;
     const [w, h] = [task.w + left, task.h];
     mkdirSync("out", { recursive: true });
     const anchors: Record<string, object> = {};
     const colors = task.palette[0].colors.map((c: string) => [1, 3, 5].map((i) => Number.parseInt(c.slice(i, i + 2), 16)));
     for (const { index } of task.frames) {
       const rgba = new Uint8Array(w * h * 4);
-      for (let y = task.pivot.y - task.figure + 1 + short; y <= task.pivot.y; y++)
+      /* a layer, part or piece of clothing: a block of its own at a place of its own; the furthest layer fills everything */
+      if (task.alone) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (index === task.sky || (y >= 3 && y < 8 && x >= 4 + (index % 4) && x < 10 + (index % 4))) rgba.set([...colors[(x + y) % 3], 255], (y * w + x) * 4); }
+      else for (let y = task.pivot.y - task.figure + 1 + short; y <= task.pivot.y; y++)
         for (let x = 6; x < 14 + (index % 3); x++) rgba.set([...colors[(x + y) % 3], 255], (y * w + x + left) * 4);
       writeFileSync(`out/${String(index).padStart(3, "0")}.png`, encodePng({ w, h, rgba }));
-      anchors[index] = { hand: { x: 12 + left, y: 20, angle: 90 } };
+      anchors[index] = task.kind === "boss" ? { joint: { x: 5 + (index % 4), y: 6 } } : { hand: { x: 12 + left, y: 20, angle: 90 } };
     }
     writeFileSync("out/result.json", JSON.stringify({ w, h, pivot: { x: task.pivot.x + left, y: task.pivot.y }, grew: [left, 0, 0, 0], anchors, said: [], trouble: [] }));
   }
