@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -90,6 +90,20 @@ test("an agent makes ground, clothes, a panel and a boss without a model", async
   expect(blocks).toMatchObject({ frames: 47, kind: "tile", folder: "ground", size: "16x16" });
   expect((await raw("view_sprite", { sprite: blocks.id, frames: [0], in_the_game: true })).content.map((c: any) => c.type)).toEqual(["image", "image", "text"]);
   await expect(use("make_blocks", { fill: "nothing" })).rejects.toThrow();
+  const hills = await raw("make_blocks", { fill: earth, edge: grass, name: "Hills", slopes: true });
+  expect(JSON.parse(hills.content[1].text)).toMatchObject({ frames: 142, kind: "tile" });
+
+  const font = await raw("make_font", { project: "Ground", name: "Letters", size: 2, bold: true, color: "#f4f4f4", outline: "#101018", sample: "Dig!" });
+  expect(font.content.map((c: any) => c.type)).toEqual(["image", "text"]);
+  const letters = JSON.parse(font.content[1].text);
+  expect(letters).toMatchObject({ kind: "interface", frames: letters.characters.length });
+  const a = letters.characters.indexOf("A");
+  expect(a).toBe(32);
+  await expect(use("make_font", { project: "Ground", color: "gold9" })).rejects.toThrow("neither");
+  const seen = await use("edit_sprite", { sprite: letters.id, steps: [{ do: "duplicate_frames", from: a }, { do: "set_character", from: a + 1, character: "Ą" }] });
+  expect(seen.characters).toContain("@AĄBC");
+  expect(seen.findings.join(" ")).toContain("A and Ą");
+  await expect(use("edit_sprite", { sprite: earth, steps: [{ do: "set_character", from: 0, character: "A" }] })).rejects.toThrow("Only the frames of a font");
 
   const [person] = await use("create_sprites", { project: "Ground", items: [{ name: "Miner", kind: "character", width: 24, height: 32 }] });
   await use("draw_pixels", { sprite: person.id, script: "@key s #e0a070 c #3060a0\n@rect 8 4 7 7 s\n@rect 7 11 9 18 c\n" });
@@ -117,7 +131,8 @@ test("an agent makes ground, clothes, a panel and a boss without a model", async
   const read = async (path: string) => JSON.parse(await use("read_project_file", { project: "Ground", path }).then((t) => (typeof t === "string" ? t : JSON.stringify(t))));
   expect((await read("world/ground/earth-with-grass.json")).meta.terrains["earth-with-grass"].frames).toHaveLength(256);
   expect((await read("world/golem.json")).meta.layers.map((l: any) => l.image)).toEqual(["golem.0-body.png", "golem.1-arm.png"]);
-  for (const file of ["world/golem.1-arm.png", "world/helmet.png"]) expect(existsSync(join(game, file))).toBe(true);
+  expect(Object.keys(JSON.parse(readFileSync(join(game, "world/letters.json"), "utf8")).meta.fonts.letters.letters).length).toBe(seen.frames);
+  for (const file of ["world/letters.fnt", "world/golem.1-arm.png", "world/helmet.png"]) expect(existsSync(join(game, file))).toBe(true);
   await use("delete_project", { project_id: (await use("list_projects")).find((p: any) => p.name === "Ground").id });
 }, 20_000);
 

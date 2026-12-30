@@ -129,11 +129,12 @@ export const taskText = (task: Task, commands = true): string => {
   const { doc, project } = task;
   const ground = doc.pivot.y;
   const spec = [
-    `# Task\n${task.name}: ${KINDS[task.kind]}.`,
+    `# Task\n${task.name}: ${doc.font ? "a pixel font for a game, one character in each frame" : KINDS[task.kind]}.`,
     task.brief.trim(),
     `Canvas ${doc.w}x${doc.h} (x 0-${doc.w - 1}, y 0-${doc.h - 1}), ${doc.frames.length} frame${doc.frames.length > 1 ? "s" : ""}.`,
     task.kind === "tile" || task.kind === "background" ? ""
       : task.kind === "outfit" ? "It sits on the body exactly as worn, frame by frame: what covers an arm moves with the arm. It may stand out from the body by a pixel or two."
+      : doc.font ? `The letters stand on row ${ground} and begin at column ${doc.pivot.x}. Every character stays where it is, as high and as wide as it is, with strokes of the same width in all of them, and is told apart from every other at a glance. What each frame shows: ${doc.frames.map((f, i) => `${i} ${f.char ?? "?"}`).join(", ")}.`
       : task.kind === "interface" ? (doc.border ? `It fills the canvas. The game stretches it: the outer ${doc.border.left} pixels at the left, ${doc.border.right} at the right, ${doc.border.top} at the top and ${doc.border.bottom} at the bottom stay as they are, and what lies between is repeated, so there every row and column must continue evenly, without a single mark. Ornaments belong into the corners. Every frame has exactly the same outer shape.` : "Centre it; every frame has the same outer shape.")
       : task.kind === "effect" || task.kind === "item" ? "Centre it with a clear margin of at least one pixel." : `The lowest pixels stand on row ${ground}; the body's middle is at x ${doc.pivot.x}.`,
     task.kind === "character" && project.figure ? `Standing, the person covers rows ${ground - project.figure + 1} to ${ground}, exactly ${project.figure} rows.` : "",

@@ -2,6 +2,7 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { applyFix, type Finding } from "../../shared/checks.ts";
 import { cloneDoc, type Clip, fromWire } from "../../shared/doc.ts";
+import { isFont } from "../../shared/font.ts";
 import { isOutfit } from "../../shared/outfit.ts";
 import { CLIP_IDEAS, STATE_IDEAS } from "../../shared/templates.ts";
 import { isTerrain } from "../../shared/terrain.ts";
@@ -45,7 +46,8 @@ export const AskPanel = (props: { session: Session }) => {
   const [only, setOnly] = createSignal("");
   const layer = () => (layers().some((l) => l.name === only()) ? { layer: only() } : {});
   const worn = () => !!e.doc() && isOutfit(e.doc()!);
-  const blocks = () => !!e.doc() && isTerrain(e.doc()!);
+  /* what a program put together exactly is changed by a model, not begun again by one */
+  const blocks = () => !!e.doc() && (isTerrain(e.doc()!) || isFont(e.doc()!));
   const [each, setEach] = createSignal(true);
   const fit = () => (worn() && !each() ? { fit: "program" as const } : {});
   const change = () => { if (wish().trim()) void ask.send("edit", { instructions: wish(), frames: chosen(), ...layer() }).then((ok) => { if (ok) setWish(""); }); };
@@ -69,9 +71,9 @@ export const AskPanel = (props: { session: Session }) => {
           <button type="button" class="primary grow" disabled={!wish().trim() || !choices().length} onClick={change}>Change it</button>
           <button type="button" aria-pressed={marking() ? "true" : "false"} title="Point at what is wrong, or draw around it (R)" onClick={() => setMarking(!marking())}><Icon name="remark" /> Point at it</button>
         </div>
-        <div class="row">
+        <Show when={!blocks()}><div class="row">
           <button type="button" class="link" title="From nothing, with the same frames" onClick={() => { ask.setTake(undefined); void ask.send("draw", { instructions: wish(), ...layer(), ...fit() }); }}>{layer().layer ? `Draw ${layer().layer} again from nothing` : "Draw it again from nothing"}</button>
-        </div>
+        </div></Show>
       </Show>
       <Show when={worn()}>
         <Show when={frames() > 1}><Check checked={each()} onChange={setEach}>A model corrects every frame<small>When it is drawn from nothing. Without it a program carries the outfit along.</small></Check></Show>

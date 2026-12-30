@@ -10,7 +10,7 @@ import { addPoses, guessJoint, motionPoses, MOTIONS, posed, withJoints } from ".
 import { Painter } from "../src/shared/script.ts";
 import { scrolled, stretched } from "../src/shared/staging.ts";
 import { layerLines, LAYERS, parseLayers } from "../src/shared/templates.ts";
-import { cleanMask, layTerrain, makeTerrain, maskAt, MASKS, SAMPLE_MAP, SIDES, TERRAIN, terrainLookup } from "../src/shared/terrain.ts";
+import { cleanMask, layTerrain, makeTerrain, maskAt, MASKS, SAMPLE_MAP, sampleOf, type Shape, SHAPES, SIDES, TERRAIN, terrainLookup } from "../src/shared/terrain.ts";
 import { DEFAULT_EXPORT } from "../src/shared/types.ts";
 
 let seed = 1;
@@ -106,6 +106,48 @@ test("which block is for which neighbours survives saving, copying and the expor
   const plain = makeTerrain({ ...TERRAIN, fill: tile(["#7a5230"]), outline: false, depth: 0, rough: 0 });
   for (const f of plain.frames) for (let y = 0; y < 16; y++) f.cels[0][y * 16] = colorIndex(plain, "#ffffff");
   expect(runChecks(plain, { kind: "tile" }).map((f) => f.code)).toContain("seam");
+});
+
+test("slopes and half blocks join the ground on any map, and a game finds them by the data alone", () => {
+  const signs = Object.values(SHAPES).map((s) => s.sign).join("");
+  for (const [w, h, rough, depth] of [[16, 16, 1, 3], [16, 16, 3, 3], [24, 16, 2, 4], [32, 32, 5, 6]] as const) {
+    const doc = makeTerrain({ ...TERRAIN, fill: tile(["#7a5230"], w, h), edge: tile(["#439136"], w, h), rough, depth, slopes: true });
+    expect(doc.frames.length).toBe(142);
+    for (let n = 0; n < 6; n++) {
+      const map = Array.from({ length: 9 }, (_, y) => Array.from({ length: 9 }, (_, x) => (x % 8 && y % 8 && random() < 0.7 ? (random() < 0.5 ? "#" : signs[Math.floor(random() * 6)]) : ".")).join(""));
+      const laid = layTerrain(doc, map);
+      const at = (x: number, y: number) => (x < 0 || y < 0 || x >= laid.w || y >= laid.h ? "" : hexAt(doc, laid.px, y * laid.w + x));
+      for (let y = 0; y < laid.h; y++) for (let x = 0; x < laid.w; x++) {
+        const here = at(x, y);
+        if (!here) continue;
+        const open = !at(x - 1, y) || !at(x + 1, y) || !at(x, y - 1) || !at(x, y + 1);
+        if (open !== (here !== "#7a5230" && here !== "#439136")) throw new Error(`${w}x${h} rough ${rough}: pixel ${x},${y} is ${here}, open ${open}, on\n${map.join("\n")}`);
+      }
+    }
+  }
+  const doc = fromWire(JSON.parse(JSON.stringify(toWire(makeTerrain({ ...TERRAIN, fill: tile(EARTH), edge: tile(GRASS), slopes: true })))));
+  expect(runChecks(doc, { kind: "tile" }).map((f) => f.code)).not.toContain("seam");
+  const files = buildExport([{ name: "Earth", folder: "", doc }], DEFAULT_EXPORT);
+  const { sides, lower, shapes, frames } = JSON.parse(new TextDecoder().decode(files["earth.json"])).meta.terrains.earth;
+  expect(frames.map((f: number) => doc.frames[f].shape).filter(Boolean)).toEqual([]);
+  /* as the README tells it to a game */
+  const map = sampleOf(doc), laid = layTerrain(doc, map);
+  const fills = (x: number, y: number) => shapes[(Object.keys(SHAPES) as Shape[]).find((s) => SHAPES[s].sign === map[Math.min(6, Math.max(0, y))][Math.min(9, Math.max(0, x))])!]?.fills ?? 0;
+  for (let y = 0; y < 7; y++) for (let x = 0; x < 10; x++) {
+    const own = fills(x, y);
+    if (!own) continue;
+    const [n, e, s, o] = [fills(x, y - 1), fills(x + 1, y), fills(x, y + 1), fills(x - 1, y)];
+    const joins: [number, boolean][] = [
+      [sides.n, !!(n & sides.s)], [sides.e, !!(e & sides.w)], [sides.s, !!(s & sides.n)], [sides.w, !!(o & sides.e)], [lower.e, !!(e & lower.w)], [lower.w, !!(o & lower.e)],
+      [sides.ne, !!(n & sides.se && e & sides.nw && fills(x + 1, y - 1) & sides.sw)], [sides.se, !!(s & sides.ne && e & sides.sw && fills(x + 1, y + 1) & sides.nw)],
+      [sides.sw, !!(s & sides.nw && o & sides.se && fills(x - 1, y + 1) & sides.ne)], [sides.nw, !!(n & sides.sw && o & sides.ne && fills(x - 1, y - 1) & sides.se)],
+    ];
+    const shape = Object.values<any>(shapes).find((k) => k.fills === own);
+    const frame = shape.frames[joins.reduce((m, [bit, on]) => (on && own & bit ? m + bit : m), 0)];
+    expect(Array.from({ length: 16 }, (_, j) => [...laid.px.subarray((y * 16 + j) * laid.w + x * 16, (y * 16 + j) * laid.w + x * 16 + 16)]).flat()).toEqual([...doc.frames[frame].cels[0]]);
+  }
+  /* blocks from before, without shapes, stand in for them */
+  expect(layTerrain(makeTerrain({ ...TERRAIN, fill: tile(EARTH) }), map).px.some(Boolean)).toBe(true);
 });
 
 /** Somebody with a head, a body and two legs; frame 1 bobs down, frame 2 steps to the right. */

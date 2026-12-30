@@ -1,5 +1,7 @@
 /** The sprite itself: indexed pixels in frames and layers, with clips and attachment points. */
 
+import { isShape, type Shape } from "./terrain.ts";
+
 export type LoopMode = "loop" | "once" | "pingpong";
 
 export interface Layer {
@@ -33,6 +35,10 @@ export interface Frame {
   anchors: Record<string, Anchor>;
   /** Blocks of a terrain: which neighbours it is for, see terrain.ts. */
   mask?: number;
+  /** And what it is, when that is no whole block. */
+  shape?: Shape;
+  /** Fonts: the character it shows. */
+  char?: string;
 }
 
 export interface Clip {
@@ -53,6 +59,8 @@ export interface SpriteDoc {
   pivot: { x: number; y: number };
   /** Panels and buttons: what stays as it is at each side when it is stretched. */
   border?: { left: number; top: number; right: number; bottom: number };
+  /** Fonts: pixels between two letters (outlines may share a line, so it can be below 0), how wide a space is, and from one line to the next. The pivot's row is the last above the line letters stand on. */
+  font?: { gap: number; space: number; line: number };
 }
 
 export interface DocWire extends Omit<SpriteDoc, "frames"> {
@@ -94,6 +102,8 @@ export const cloneFrame = (frame: Frame, id = uid()): Frame => ({
   cels: frame.cels.map((c) => c.slice()),
   anchors: Object.fromEntries(Object.entries(frame.anchors).map(([k, a]) => [k, { ...a }])),
   ...(frame.mask === undefined ? {} : { mask: frame.mask }),
+  ...(frame.shape ? { shape: frame.shape } : {}),
+  ...(frame.char ? { char: frame.char } : {}),
 });
 
 export const cloneDoc = (doc: SpriteDoc): SpriteDoc => ({
@@ -104,6 +114,7 @@ export const cloneDoc = (doc: SpriteDoc): SpriteDoc => ({
   clips: doc.clips.map((c) => ({ ...c })),
   pivot: { ...doc.pivot },
   ...(doc.border ? { border: { ...doc.border } } : {}),
+  ...(doc.font ? { font: { ...doc.font } } : {}),
 });
 
 /** All visible layers of a frame as one indexed picture. */
@@ -304,7 +315,7 @@ export const fromWire = (wire: DocWire): SpriteDoc => {
   if (!Array.isArray(wire.colors) || wire.colors.length > MAX_COLORS || wire.colors.some((c) => !/^#[0-9a-f]{6}$/.test(c)))
     throw new Error("A sprite's colours are written #rrggbb, 255 at most");
   const whole = (...n: unknown[]) => n.every((v) => Number.isInteger(v));
-  const b = wire.border;
+  const b = wire.border, letters = wire.font;
   return {
     w,
     h,
@@ -314,13 +325,15 @@ export const fromWire = (wire: DocWire): SpriteDoc => {
       ...(Number.isFinite(l.scroll) ? { scroll: Math.min(4, Math.max(0, l.scroll!)) } : {}), ...(l.joint && whole(l.joint.x, l.joint.y) ? { joint: { x: l.joint.x, y: l.joint.y } } : {}), ...(l.on ? { on: String(l.on) } : {}),
     })),
     ...(b && whole(b.left, b.top, b.right, b.bottom) && Math.min(b.left, b.top, b.right, b.bottom) >= 0 && b.left + b.right < w && b.top + b.bottom < h ? { border: { left: b.left, top: b.top, right: b.right, bottom: b.bottom } } : {}),
+    ...(letters && whole(letters.gap, letters.space, letters.line) && Math.abs(letters.gap) <= MAX_SIDE && letters.space >= 0 && letters.space <= MAX_SIDE && letters.line >= 1 && letters.line <= MAX_SIDE * 2 ? { font: { gap: letters.gap, space: letters.space, line: letters.line } } : {}),
     clips: (wire.clips ?? []).filter((c) => c.from >= 0 && c.to >= c.from && c.to < wire.frames.length).map((c) => ({ ...c })),
     pivot: wire.pivot ?? { x: Math.floor(w / 2), y: h - 1 },
     frames: wire.frames.map((f, index) => ({
       id: String(f.id),
       ms: Math.min(10000, Math.max(10, Number(f.ms) || 120)),
       anchors: f.anchors ?? {},
-      ...(whole(f.mask) && f.mask! >= 0 && f.mask! < 256 ? { mask: f.mask } : {}),
+      ...(whole(f.mask) && f.mask! >= 0 && f.mask! < 1024 ? { mask: f.mask, ...(isShape(f.shape) && f.shape !== "full" ? { shape: f.shape } : {}) } : {}),
+      ...(typeof f.char === "string" && [...f.char].length === 1 && f.char.trim() ? { char: f.char } : {}),
       cels: wire.layers.map((_, i) => {
         let text = f.cels[i] ?? "";
         const same = /^=(\d+)\.(\d+)$/.exec(text);

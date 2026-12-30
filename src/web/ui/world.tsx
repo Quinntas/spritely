@@ -2,7 +2,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { colorWords, type SpriteDoc, toWire } from "../../shared/doc.ts";
 import { addPoses, type MotionId, motionPoses, MOTIONS, partsOf } from "../../shared/parts.ts";
-import { layTerrain, type Laid, makeTerrain, MASKS, SAMPLE_MAP, TERRAIN } from "../../shared/terrain.ts";
+import { layTerrain, type Laid, makeTerrain, MASKS, sampleOf, TERRAIN } from "../../shared/terrain.ts";
 import type { SpriteMeta } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { go } from "../route.ts";
@@ -18,7 +18,7 @@ export const imageOf = (laid: Laid, colors: readonly string[]): ImageData => {
   for (let i = 0; i < out.length; i++) out[i] = words[laid.px[i]];
   return image;
 };
-const LaidView = (props: { laid: Laid; colors: readonly string[]; label: string }) => {
+export const LaidView = (props: { laid: Laid; colors: readonly string[]; label: string }) => {
   let canvas!: HTMLCanvasElement;
   const [ready, setReady] = createSignal(false);
   onSettled(() => { setReady(true); });
@@ -50,7 +50,7 @@ export const TerrainDialog = (props: { fill?: string; onClose: () => void }) => 
     if (!f || (chosen(edge()) && !e) || (chosen(under()) && !u)) return undefined;
     try {
       const doc = makeTerrain({ ...options(), fill: f, edge: e, under: u, ramps: lookFor(fill())?.palette });
-      return { doc, laid: layTerrain(doc, SAMPLE_MAP, u) };
+      return { doc, laid: layTerrain(doc, sampleOf(doc), u) };
     } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   });
   const ready = () => { const m = made(); return m && "doc" in m ? m : undefined; };
@@ -90,6 +90,7 @@ export const TerrainDialog = (props: { fill?: string; onClose: () => void }) => 
             </div>
             <Check checked={options().outline} onChange={(outline) => change({ outline })}>Dark line around it</Check>
             <Check checked={options().corners} onChange={(corners) => change({ corners })}>Inner corners<small>{MASKS.corners.length} blocks instead of {MASKS.sides.length}</small></Check>
+            <Check checked={options().slopes} onChange={(slopes) => change({ slopes })}>Slopes and half blocks<small>On the ground and under ceilings, with the blocks beside them</small></Check>
           </div>
           <div class="stack">
             <div class="laid-stage"><Show when={ready()} fallback={<p class="muted">{failed() || "Reading…"}</p>}>{(m) => <LaidView laid={m().laid} colors={m().doc.colors} label="A piece of ground out of these blocks" />}</Show></div>

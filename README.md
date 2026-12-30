@@ -147,15 +147,16 @@ Besides single things and people, some parts of a game have rules of their own. 
 
 | Part | How it is made |
 | --- | --- |
-| **Ground** | Have a repeating tile drawn, such as earth. **File → New blocks with edges and corners** cuts all 47 blocks out of it (or 16, without inner corners), at once and without a model. The edge can be light and shade, or another tile such as grass, all around or only on top. **Beside it** makes blocks for where one ground passes into another. |
+| **Ground** | Have a repeating tile drawn, such as earth. **File → New blocks with edges and corners** cuts all 47 blocks out of it (or 16, without inner corners), at once and without a model. The edge can be light and shade, or another tile such as grass, all around or only on top. **Beside it** makes blocks for where one ground passes into another. **Slopes and half blocks** adds those, on the ground and under ceilings, with the blocks that lie beside them: 142 in all. |
 | **Armour and clothes** | The kind **Outfit** is worn by a sprite you have. It is drawn over the first frame; the program then carries it through all the others, and a model corrects each one, or not, if you would rather save your allowance. When the body has changed, **Fetch the body again** keeps the outfit on it. The export holds only the outfit, frame for frame with its body. |
 | **Backgrounds** | The kind **Background** has a layer for each distance, and each layer its speed. Every layer repeats sideways. The preview lets them pass by as in the game. |
 | **Large bosses** | The kind **Boss in parts** is designed whole, then every part is drawn complete on a layer of its own. **Move the parts** makes it breathe, hover, strike or be hit, by turning the parts around their joints. |
 | **Menus** | The kind **Interface** makes panels, buttons with their states, slots, bars and tick boxes. Corners and rims stay as they are when the game stretches it; the preview shows it in several sizes. |
+| **Letters** | **File → New pixel font** makes a font without a model: capitals of 7, 14 or 21 pixels, in your colours, with outline, shadow and shading if you like, 170 characters with accents. Each is a frame you can draw on. For a character it lacks, add a frame, draw it and choose **Frame → Which character**. |
 
 People and animals still need a choice among takes now and then. Colours off the palette, loose pixels and feet off the ground are put right before you see the take, which says so, and a take whose movement jumps or tears is looked at once more.
 
-Not made here: sound and music, letters for a font, sloped and half blocks.
+Not made here: sound and music.
 
 ## Projects and your game's folder
 
@@ -198,7 +199,7 @@ The layout is Aseprite's: menus and tabs above, colours at the left, tools at th
 
 ## What the checks find
 
-Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 pixels, loose pixels, people of the wrong height, heads that aren't over the feet, feet that leave the ground, limbs flung out in one frame, repeated frames, jumps, torn rows, visible seams in tiles, blocks and backgrounds, empty or covering layers, borders that show seams when stretched, and outfits that slip off the body in a frame. Those with one right answer have a repair button. A model that has passes left gets the findings together with a picture of its own work and corrects it.
+Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 pixels, loose pixels, people of the wrong height, heads that aren't over the feet, feet that leave the ground, limbs flung out in one frame, repeated frames, jumps, torn rows, visible seams in tiles, blocks and backgrounds, empty or covering layers, borders that show seams when stretched, outfits that slip off the body in a frame, and letters of a font that look the same, are there twice or have no character. Those with one right answer have a repair button. A model that has passes left gets the findings together with a picture of its own work and corrects it.
 
 ## Export
 
@@ -206,12 +207,16 @@ Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 p
 | --- | --- |
 | Sheet | `name.png`, one row per animation, a grid or a strip |
 | Data | `name.json` in Aseprite's format: frames, times, animations, pivot and anchors such as `hand` |
-| | Blocks: `meta.terrains` says which frame belongs to which neighbours. Interface: `meta.slices` has the borders, as Aseprite writes them. Backgrounds and bosses: `meta.layers` has speeds, joints and what hangs on what |
+| | Blocks: `meta.terrains` says which frame belongs to which neighbours. Interface: `meta.slices` has the borders, as Aseprite writes them. Fonts: `meta.fonts` has the place and width of every letter, and `name.fnt` says the same in the BMFont format that game engines read. Backgrounds and bosses: `meta.layers` has speeds, joints and what hangs on what |
 | Frames | `name/walk-0.png`, … |
 | Layers | one sheet per layer |
 | GIF | one per animation |
 | Text | the pixels as rows of signs |
 | Atlas | all chosen sprites packed in one picture with one data file |
+
+**Which block goes where.** For each neighbour that is ground too, add its number from `sides` (a corner counts only when both sides next to it do). `frames` at that sum is the frame.
+
+With slopes, `shapes` lists every shape with its own `frames` and the sides and corners it `fills`; `lower` has two more numbers, for the lower halves of the right and left side. A side counts when this block fills it and the neighbour fills the side facing it, such as its left side for your right one; the lower halves work the same way. A corner counts when all four blocks that touch the point fill it. The sum of what counts is the key in the `frames` of the shape. Slopes are named after the corner that is solid: `se` rises to the right, `sw` to the left, `ne` and `nw` hang from a ceiling.
 
 ## The drawing commands
 

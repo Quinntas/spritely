@@ -111,6 +111,9 @@ export const turnFrames = (doc: SpriteDoc, a: number, b: number, how: Turn): Spr
   });
 };
 
+/** Says which character a frame of a font shows; an empty text takes it away. */
+export const setChar = (doc: SpriteDoc, frame: number, char: string): SpriteDoc =>
+  withFrame(doc, frame, ({ char: _, ...f }) => (char.trim() ? { ...f, char: [...char.trim().normalize("NFC")][0] } : f));
 /** Another canvas; the drawing stays on its ground line and in the middle. */
 export const setCanvas = (doc: SpriteDoc, w: number, h: number): SpriteDoc =>
   w === doc.w && h === doc.h ? doc : resizeDoc(doc, w, h, Math.floor((w - doc.w) / 2), h - doc.h);
