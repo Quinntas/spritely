@@ -1,7 +1,7 @@
 /**
  * Sprite Forge: a coding agent of the person's own (Codex, Antigravity or Claude Code, as signed in on this computer)
  * directs, an image model paints, and the tools of Agent Sprite Forge read the paintings back into pixels. Claude Code
- * has no image model: Codex or Antigravity paints for it, and where neither is there it writes the pixels itself.
+ * has no image model: Codex or Antigravity paints for it, and where neither can it writes the pixels itself.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -82,7 +82,7 @@ const look = async (): Promise<ForgeStatus> => {
   tools = { found, pythons, PATH };
   const able = found.filter((f) => f.state === "ready" && (pythons.length > 0 || f.agent.id === "claude"));
   return {
-    agents: found.map(({ agent, state, plan }) => ({ id: agent.id, label: agent.label, state, plan, signIn: agent.signIn })),
+    agents: found.map(({ agent, state, plan }) => ({ id: agent.id, label: agent.label, state, plan, signIn: agent.signIn, ...(isOut(agent.id) ? { outUntil: out.get(agent.id) } : {}) })),
     python: pythons.length > 0, off: false,
     ready: able.length > 0, plan: able.some((f) => f.plan),
   };
@@ -126,13 +126,28 @@ export const forgeModels = (): ModelInfo[] => {
 };
 
 const known = async (): Promise<Tools> => { if (!tools) await forgeStatus(); return tools ?? { found: [], pythons: [], PATH: "" }; };
-/** Who paints when this agent directs; none means that it has to write the pixels. */
-const paintersFor = (t: Tools, agent: Agent): Agent[] => (t.pythons.length ? (agent.paints ? [agent] : t.found.filter((f) => f.agent.paints && f.state === "ready").map((f) => f.agent)) : []);
-/** Whether a choice paints, or writes the pixels like any other language model. */
-export const canPaint = async (choice: ModelChoice): Promise<boolean> => {
-  const { agent } = partsOf(choice.model);
-  return agent.paints || paintersFor(await known(), agent).length > 0;
+
+/** Painters whose allowance is used up, and until when. */
+const out = new Map<AgentId, number>();
+const isOut = (id: AgentId): boolean => (out.get(id) ?? 0) > Date.now();
+/** How long to leave a painter alone that didn't say when its allowance comes back. */
+const UNSAID = 30 * 60_000;
+/** Nobody who paints for this choice has anything left. */
+export const usedUp = (choice: ModelChoice, wait = UNSAID): void => { const { agent } = partsOf(choice.model); for (const p of tools ? paintersFor(tools, agent) : []) out.set(p.id, Date.now() + wait); };
+/** Somebody wants it tried again: with one painter, or with all. */
+export const tryPainters = (choice?: ModelChoice): void => { if (choice) out.delete(partsOf(choice.model).agent.id); else out.clear(); };
+
+/** Who paints when this agent directs. Its own painter is always asked: the limit is its own, too. */
+const paintersFor = (t: Tools, agent: Agent): Agent[] => (t.pythons.length ? (agent.paints ? [agent] : t.found.filter((f) => f.agent.paints && f.state === "ready" && !isOut(f.agent.id)).map((f) => f.agent)) : []);
+/** What a choice can do now: have it painted, make something of what is painted already, or only write the pixels like any other language model. */
+export type Way = "paint" | "read" | "write";
+const wayIn = (t: Tools, { model }: ModelChoice): Way => {
+  const { agent } = partsOf(model);
+  return agent.paints || paintersFor(t, agent).length ? "paint" : t.pythons.length ? "read" : "write";
 };
+export const wayOf = async (choice: ModelChoice): Promise<Way> => wayIn(await known(), choice);
+/** The same as far as it is known by now, without asking the agents. */
+export const paintsNow = (choice: ModelChoice): boolean => partsOf(choice.model).agent.paints || (!!tools && wayIn(tools, choice) === "paint");
 
 /** The program of an agent that can work now, or why there is none. */
 const ready = async (agent: Agent): Promise<{ t: Tools; program: string }> => {
@@ -213,8 +228,10 @@ const PAINT: Record<AgentId, (painters: Agent[], python: string) => string> = {
   codex: () => "Your own image tool (`image_gen`) paints, and it is the only painter here. It saves outside this folder; copy each picture into `work/` before you use it. Attach the reference pictures an ASF order lists, in its order, and give it the words of its `prompt.txt` as they are. No subagents.",
   agy: () => "Your own image generator (the `image-generator` subagent, or `generate_image`) paints, and it is the only painter and the only subagent here. One call makes one picture: give it the words of the order's `prompt.txt` as they are and the numbered reference pictures as files, in their order. It saves a JPEG in the folder of the conversation; copy it into `work/` before you use it. A flat key colour comes back a little off, so key it with a tolerance. Pictures have a small allowance of their own: look hard at each before you ask for the next, and when it is used up finish with the best you have.",
   claude: (painters, python) => {
+    const rules = "Python is the only program you may run. Each command starts with its quoted path exactly as above and is one plain call: no `cd`, no `&&`, no pipes, no redirection. Anything else is refused; write a small script into `work/` instead. No subagents.";
+    if (!painters.length) return `Nobody can paint now: the allowance of the image models is used up, and you can't paint yourself. An earlier run may have left paintings in \`work/\`. Read, place and repair those with the tools and deliver them, when they give every frame of the task. When they don't, stop at once and end with “The painter's quota is used up.”\n- ${rules}`;
     const routes = painters.map((p) => (p.id === "codex" ? "codex-cli" : "antigravity-cli"));
-    return `You can't paint. ${painters.map((p) => p.label).join(" or ")} on this computer paints for you, one picture a call, about a minute each:\n\n    "${python}" "${slashed(join(HOME, "skills/generate2dmedia/scripts/cli_media.py"))}" image --route ${routes[0]} --prompt-file work/order/prompt.txt --reference work/order/1.png --reference work/order/2.png --output-dir work/paint-1 --execute\n\n  The picture is then \`work/paint-1/generated.png\`; take a new output folder every time, and add \`--allow-duplicate\` to ask for the same once more. Attach the reference pictures an ASF order lists, in its order, and give the words of its \`prompt.txt\` as they are.${routes[1] ? ` When it answers RATE_LIMIT or AUTH_REQUIRED, use \`--route ${routes[1]}\` instead.` : ""} Use no other route, and no \`route_media.py\`.\n- Python is the only program you may run. Each command starts with its quoted path exactly as above and is one plain call: no \`cd\`, no \`&&\`, no pipes, no redirection. Anything else is refused; write a small script into \`work/\` instead. No subagents.`;
+    return `You can't paint. ${painters.map((p) => p.label).join(" or ")} on this computer paints for you, one picture a call, about a minute each:\n\n    "${python}" "${slashed(join(HOME, "skills/generate2dmedia/scripts/cli_media.py"))}" image --route ${routes[0]} --prompt-file work/order/prompt.txt --reference work/order/1.png --reference work/order/2.png --output-dir work/paint-1 --execute\n\n  The picture is then \`work/paint-1/generated.png\`; take a new output folder every time, and add \`--allow-duplicate\` to ask for the same once more. Attach the reference pictures an ASF order lists, in its order, and give the words of its \`prompt.txt\` as they are.${routes[1] ? ` When it answers RATE_LIMIT or AUTH_REQUIRED, use \`--route ${routes[1]}\` instead.` : ""} Use no other route, and no \`route_media.py\`.\n- ${rules}`;
   },
 };
 
@@ -314,7 +331,9 @@ export const direct = async (order: Order): Promise<string> => {
   if (code !== 0 || wrong) {
     /* a conversation the agent no longer has: start over with the whole brief */
     if (again && !heard && !wrong?.wait && /no rollout|not found|no (saved |previous )?(session|conversation)/i.test(`${wrong?.message ?? ""} ${complaint}`)) { rmSync(threadFile, { force: true }); return await direct(order); }
-    throw failure(agent, wrong?.message || complaint, wrong?.wait);
+    const failed = failure(agent, wrong?.message || complaint, wrong?.wait);
+    if (failed.kind === "limit" && agent.paints) usedUp(choice, failed.retryAfterMs);
+    throw failed;
   }
   return last;
 };

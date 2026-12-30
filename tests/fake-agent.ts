@@ -61,6 +61,10 @@ else {
 
   events.begin();
   if (mode === "limit") { events.limit(); process.exit(1); }
+  /* its allowance is gone for hours: at once with a painting left behind, in the second look, or right after it delivered */
+  const spent = () => { say({ type: "turn.failed", error: { message: "You've hit your usage limit. Try again in 3h." } }); process.exit(1); };
+  if (mode === "limit-painted") { mkdirSync("work", { recursive: true }); writeFileSync("work/paint.png", "a painting"); spent(); }
+  if (mode === "limit-second" && resumed) spent();
   events.painting();
   if (mode === "slow") await Bun.sleep(60_000);
   events.painted();
@@ -85,5 +89,6 @@ else {
     writeFileSync("out/result.json", JSON.stringify({ w, h, pivot: { x: task.pivot.x + left, y: task.pivot.y }, grew: [left, 0, 0, 0], anchors, said: [], trouble: [] }));
   }
   events.worked();
+  if (mode === "limit-delivered") spent();
   events.end(resumed ? "Made him as tall as the others." : "A guard in a blue coat. The face is small.");
 }

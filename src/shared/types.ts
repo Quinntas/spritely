@@ -95,10 +95,18 @@ export interface Job {
   /** When a waiting job tries again. */
   retryAt?: number;
   createdAt: number;
+  /** When the run that goes on now began. */
   startedAt?: number;
+  /** Time spent drawing in the runs before it, in milliseconds; waiting doesn't count. */
+  worked?: number;
   endedAt?: number;
+  /** Pictures it may have painted for it, at most; left out where nobody paints. */
+  pictures?: number;
   takeId?: string;
 }
+/** How long a drawing has been worked on, without the time it waited. */
+export const workedFor = (job: Pick<Job, "worked" | "startedAt" | "endedAt">, now = Date.now()): number =>
+  (job.worked ?? 0) + (job.startedAt ? Math.max(0, (job.endedAt ?? now) - job.startedAt) : 0);
 
 export interface Take {
   id: string;
@@ -140,6 +148,8 @@ export interface ForgeStatus {
     plan: boolean;
     /** What to type when it is signed out. */
     signIn: string;
+    /** It has no pictures left until then. */
+    outUntil?: number;
   }[];
   python: boolean;
   /** Something can draw now. */

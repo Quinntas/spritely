@@ -21,7 +21,7 @@ import { borderFits, staged } from "../shared/staging.ts";
 import { CLIP_IDEAS, LAYERS, PLANS, STATE_IDEAS, planFrames, usualPlan, usualSize } from "../shared/templates.ts";
 import { layTerrain, type Laid, makeTerrain, MASKS, sampleOf, TERRAIN } from "../shared/terrain.ts";
 import { ACCENTS, BASIC, CAPITAL } from "../shared/typeface.ts";
-import type { Credential, FileList, ForgeStatus, Job, JobKind, JobParams, ModelChoice, Project, Reference, SpriteFull, SpriteMeta, Take } from "../shared/types.ts";
+import { type Credential, type FileList, type ForgeStatus, type Job, type JobKind, type JobParams, type ModelChoice, type Project, type Reference, type SpriteFull, type SpriteMeta, type Take, workedFor } from "../shared/types.ts";
 import { blankPicture, contactSheet, decodePng, encodePng, paint } from "./png.ts";
 
 export type Send = (path: string, init?: RequestInit) => Promise<Response>;
@@ -35,15 +35,18 @@ const GUIDE = `Spritely makes pixel art for games: it has models draw sprites, c
 The usual way:
 1. list_projects, then get_project. Each game is a project. Its look (style, palette, block size, height of people, rules, references) goes into every drawing.
 2. Nothing is drawn before the look is decided. When get_project says "configured": false, set it with configure_project: read the game or ask the person, don't guess.
-3. generate_sprites starts drawings and returns at once. One drawing takes from a minute to a quarter of an hour and uses up the person's own allowance, so ask for what is needed and no more.
+3. generate_sprites starts drawings and returns at once. One drawing takes from a minute to a quarter of an hour and uses up the person's own allowance, so ask for what is needed and no more. The answer says how many pictures may be painted; before a large batch, tell the person what it may take.
 4. wait_for_drawings, again and again until all are over. How many run at the same time is set with configure_generation.
 5. view_sprite to look at the result. The first drawing of a sprite is put in place; later ones are takes that wait for decide_take.
-6. request_drawings for changes and animations, or draw_pixels and edit_sprite to do it yourself.
+6. request_drawings for changes and animations (several animations of one sprite can be drawn at the same time, one request each: their takes add up, so never copy the sprite for it), or draw_pixels and edit_sprite to do it yourself.
 7. For a whole game: draw repeating tiles and cut every edge and corner from them with make_blocks, on request with slopes and half blocks; clothes and armour are kind "outfit" with the \`wearer\`; backgrounds that scroll in layers are kind "background"; huge creatures are kind "boss", drawn in parts that move_parts animates; panels, buttons and bars are kind "interface"; make_font makes the letters.
 8. Something that should not look like the rest, such as an alien in a medieval game, gets a \`look\` of its own: what is different, its colours, its references. The project stays as it is.
 9. export_sprites writes files into the game's folder and replaces those of the same name.
 
 Drawings and their frames count from 0; x from the left, y from the top. Keys and sign-ins for models are only entered by the person, in Spritely itself.`;
+
+/** Seconds a tool may take before the agent that called it might stop listening. */
+const LONGEST_WAIT = 50;
 
 const SCRIPT = `One command per line:
 @key a oak3 (the sign "a" means tone 3 of the ramp "oak", 0 is darkest; "#rrggbb" works too)
@@ -284,7 +287,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
   const aboutLook = (l: OwnLook) => ({ ...(l.style ? { style: l.style } : {}), palette: l.palette ? (l.palette.length ? l.palette.map((r) => `${r.name}: ${r.colors.join(" ")}`) : "left to the model") : "the project's", references: l.references ?? "the project's" });
   const aboutJob = (j: Job) => ({
     drawing: j.id, sprite: j.spriteId, name: j.spriteName, kind: j.kind, model: j.modelLabel, status: j.status, ...(j.error ? { error: j.error } : {}), ...(j.takeId ? { take: j.takeId } : {}),
-    ...(j.retryAt ? { tries_again_in_seconds: Math.max(0, Math.round((j.retryAt - Date.now()) / 1000)) } : {}), ...(j.startedAt ? { seconds: Math.round(((j.endedAt ?? Date.now()) - j.startedAt) / 1000) } : {}),
+    ...(j.retryAt ? { tries_again_in_seconds: Math.max(0, Math.round((j.retryAt - Date.now()) / 1000)) } : {}), ...(j.startedAt || j.worked ? { seconds: Math.round(workedFor(j) / 1000) } : {}),
   });
   /** Signs in a row; the place of each is its frame, and a frame without one is a space. */
   const aboutFont = (doc: SpriteDoc) => (doc.font ? { font: { between_letters: doc.font.gap, space: doc.font.space, line_height: doc.font.line, baseline: doc.pivot.y }, characters: doc.frames.map((f) => f.char ?? " ").join("") } : {});
@@ -470,7 +473,15 @@ export const agentTools = (send: Send, version: string): McpServer => {
 
   /* having things drawn */
 
-  const started = (list: Job[]) => ({ started: list.length, drawings: list.map((j) => ({ drawing: j.id, sprite: j.spriteId, name: j.spriteName, model: j.modelLabel, status: j.status })), next: "Call wait_for_drawings with these ids until all are over." });
+  const over = (j: Job) => ["done", "failed", "cancelled"].includes(j.status);
+  /** What a batch may take of the allowance, together with what is in line before it. */
+  const allowance = async (list: Job[]) => {
+    const sum = (all: Job[]) => all.reduce((n, j) => n + (j.pictures ?? 0), 0), here = sum(list);
+    if (!here) return {};
+    const line = sum((await open(list[0].projectId)).jobs.filter((j) => !over(j)));
+    return { allowance: { pictures_at_most: here, with_all_in_line: Math.max(line, here), note: "Each picture uses up the person's plan. Antigravity's may be used up after about five; with Codex on ChatGPT Plus one walking person took about a tenth of five hours' allowance. Tell the person when this is a lot. stop_drawings costs nothing for what has not begun." } };
+  };
+  const started = async (list: Job[]) => ({ started: list.length, ...(await allowance(list)), drawings: list.map((j) => ({ drawing: j.id, sprite: j.spriteId, name: j.spriteName, model: j.modelLabel, status: j.status })), next: "Call wait_for_drawings with these ids until all are over." });
   /** Kinds that are drawn in layers or on a body have no frames of their own to plan. */
   const planless = (kind: SpriteKind) => kind === "outfit" || kind === "background" || kind === "boss";
   const FIT = z.enum(["model", "program"]).default("model").describe("outfit: after the first frame a program carries it to the others; with \"model\" a model then corrects each of them, which costs more");
@@ -496,7 +507,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
       list.push(...(await enqueue(ids, "draw", choices, i.variants, { instructions: i.instructions ?? "", clips: plan ? PLANS.find((x) => x.id === plan)!.clips : i.clips, ...(i.outfit_frames === "program" ? { fit: "program" as const } : {}), passes: i.second_looks, referenceIds: i.references })));
     return started(list);
   });
-  tool("request_drawings", { ...WRITES, openWorldHint: true }, "Has a model work on sprites that exist: `change` them, `redraw` them from the description, `animate` (adds clips) or draw frames `in_between`. The result is a take; the sprite stays until decide_take. The project has to be configured.", {
+  tool("request_drawings", { ...WRITES, openWorldHint: true }, "Has a model work on sprites that exist: `change` them, `redraw` them from the description, `animate` (adds clips) or draw frames `in_between`. The result is a take; the sprite stays until decide_take. Animations of one sprite can be asked for one by one and drawn at the same time: each take only adds its own. The project has to be configured.", {
     sprites, what: z.enum(["change", "redraw", "animate", "in_between"]),
     instructions: z.string().max(20_000).optional().describe("What to change, or anything to add"),
     remarks: z.array(z.object({
@@ -529,10 +540,9 @@ export const agentTools = (send: Send, version: string): McpServer => {
     }));
   });
   const drawings = z.array(z.string()).min(1).max(600).describe("Ids of drawings");
-  const over = (j: Job) => ["done", "failed", "cancelled"].includes(j.status);
   const jobsOf = async (ids: readonly string[]): Promise<Job[]> => ask<Job[]>("GET", `/jobs?ids=${ids.map(encodeURIComponent).join(",")}`);
-  tool("wait_for_drawings", READS, "Waits until drawings are over, or until the time is up, and says how they stand. Call it again for those that go on. A drawing that is `waiting` has reached a limit and goes on by itself, or needs the person when it has no time.", { drawings, seconds: whole(0, 600).default(45).describe("Longest wait. Keep it below the time your own tools may take") }, async (i, signal) => {
-    const end = Date.now() + i.seconds * 1000;
+  tool("wait_for_drawings", READS, "Waits until drawings are over, or until the time is up, and says how they stand. Call it again for those that go on. A drawing that is `waiting` has reached a limit and goes on by itself, or needs the person when it has no time; retry_drawings can give it to another model. `seconds` is the time it was worked on.", { drawings, seconds: whole(0, 600).default(45).describe(`Longest wait. After ${LONGEST_WAIT} it answers anyway, since many agents give up on a tool after a minute`) }, async (i, signal) => {
+    const end = Date.now() + Math.min(i.seconds, LONGEST_WAIT) * 1000;
     let list = await jobsOf(i.drawings);
     while (Date.now() < end && !signal.aborted && list.some((j) => !over(j) && !(j.status === "waiting" && !j.retryAt))) {
       await new Promise((done) => setTimeout(done, Math.min(700, Math.max(1, end - Date.now()))));
@@ -545,7 +555,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
     return { total: list.length, drawings: list.slice(0, i.limit).map(aboutJob) };
   });
   tool("stop_drawings", DESTROYS, "Stops drawings. What they had so far is thrown away.", { drawings }, async (i) => (await ask<Job[]>("POST", "/jobs/cancel", { ids: i.drawings })).map(aboutJob));
-  tool("retry_drawings", { ...WRITES, openWorldHint: true }, "Runs failed, stopped or waiting drawings again from where they stopped, with another model if one is given.", { drawings, models: models.describe("One model; left out, the same as before") }, async (i) => {
+  tool("retry_drawings", { ...WRITES, openWorldHint: true }, "Runs failed, stopped or waiting drawings again from where they stopped, with another model if one is given. What was delivered or painted by then is used. Claude Code goes on even when Codex and Antigravity have nothing left to paint with: it then writes the pixels itself.", { drawings, models: models.describe("One model; left out, the same as before") }, async (i) => {
     await ask("POST", "/jobs/retry", { ids: i.drawings, ...(i.models?.length ? { choice: (await choicesOf(i.models))[0] } : {}) });
     return (await jobsOf(i.drawings)).map(aboutJob);
   });
@@ -553,7 +563,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
 
   tool("list_takes", READS, "Results of drawings for a sprite, newest first. Look at one with view_sprite.", { sprite }, async (i) =>
     (await ask<Take[]>("GET", `/sprites/${encodeURIComponent(i.sprite)}/takes`)).map((t) => ({ take: t.id, model: t.label, status: t.status, note: t.note, ...(t.remark ? { remark: t.remark } : {}), size: `${t.doc.w}x${t.doc.h}`, frames: t.doc.frames.length, findings: t.findings.map((f) => f.text) })));
-  tool("decide_take", WRITES, "Uses a take as the sprite (the version before is kept), turns it down, or opens it again. A remark on a take turned down goes into the next drawings of that sprite.", {
+  tool("decide_take", WRITES, "Uses a take as the sprite (the version before is kept; new animations are added to what the sprite has by now), turns it down, or opens it again. A remark on a take turned down goes into the next drawings of that sprite.", {
     take: z.string(), decision: z.enum(["use", "turn_down", "reopen"]), remark: z.string().max(2000).optional().describe("turn_down: why"), keep_as_rule: z.boolean().default(false).describe("The remark also becomes a rule for the whole project"),
   }, async (i) => {
     const path = `/takes/${encodeURIComponent(i.take)}`;
@@ -642,7 +652,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
   });
   tool("list_models", READS, "The connections that can draw: their models, which is the default, and how many drawings each works on at the same time.", { check: z.boolean().default(false).describe("Also look which agents Sprite Forge finds on this computer; takes some seconds") }, async (i) => {
     const forge = i.check ? await ask<ForgeStatus>("GET", "/forge") : undefined;
-    return { connections: (await state()).credentials.map(aboutConnection), ...(forge ? { sprite_forge: forge } : {}) };
+    return { connections: (await state()).credentials.map(aboutConnection), ...(forge ? { sprite_forge: { ...forge, agents: forge.agents.map(({ outUntil, ...a }) => ({ ...a, ...(outUntil ? { allowance_used_up_for_seconds: Math.max(0, Math.round((outUntil - Date.now()) / 1000)) } : {}) })) } } : {}) };
   });
   tool("configure_generation", WRITES, "Sets how a connection draws: the model it uses by itself, its effort, and how many drawings run at the same time. More at once is quicker and uses up a plan's limit sooner; what is running when the number goes down is finished.", {
     connection: z.string().optional().describe("Id or label from list_models; left out, the default one"),

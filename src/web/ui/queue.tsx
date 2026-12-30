@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import type { Job, ModelChoice } from "../../shared/types.ts";
+import { type Job, type ModelChoice, workedFor } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { activeJobs, attempt, byId, defaultChoice, jobs, liveOf, setState, state } from "../state.ts";
 import { Thumb } from "./library.tsx";
@@ -16,10 +16,10 @@ const span = (ms: number): string => {
 
 const about = (job: Job): string => {
   switch (job.status) {
-    case "running": return `Drawing for ${span(second() - (job.startedAt ?? second()))}`;
+    case "running": return `Drawing for ${span(workedFor(job, second()))}`;
     case "waiting": return job.retryAt ? `Goes on in ${span(job.retryAt - second())}` : "Waits for you";
     case "queued": return "In line";
-    case "done": return `Done in ${span((job.endedAt ?? 0) - (job.startedAt ?? 0))}`;
+    case "done": return `Done in ${span(workedFor(job))}`;
     case "failed": return "Failed";
     default: return "Stopped";
   }

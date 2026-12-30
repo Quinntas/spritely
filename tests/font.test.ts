@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { buildExport } from "../src/server/export.ts";
 import { decodePng } from "../src/server/png.ts";
 import { runChecks } from "../src/shared/checks.ts";
-import { cloneDoc, cloneFrame, colorIndex, colorWords, fromWire, newDoc, type SpriteDoc, toWire } from "../src/shared/doc.ts";
+import { cloneDoc, cloneFrame, contentBox, colorIndex, colorWords, fromWire, newDoc, type SpriteDoc, toWire } from "../src/shared/doc.ts";
 import { insertFrames, setChar } from "../src/shared/edit.ts";
 import { FONT, type FontOptions, lettersOf, makeFont, sampleText, writeText } from "../src/shared/font.ts";
 import { ACCENTS, BASIC } from "../src/shared/typeface.ts";
@@ -57,6 +57,12 @@ test("a font has all of ASCII and the accents, no two letters look alike, and nu
     const high = letters.find((l) => l.char === "H")!;
     expect(high.y + high.h - line - fall - 1).toBe(doc.pivot.y);
     expect(high.h).toBe(7 * look.size + line * 2 + fall);
+  }
+  /* large letters are round only where they bend */
+  for (const size of [2, 3]) {
+    const doc = makeFont({ ...FONT, size, color: "#ffffff" });
+    const corner = (char: string) => { const f = doc.frames.findIndex((x) => x.char === char), b = contentBox(doc.frames[f].cels[0], doc.w, doc.h)!; return doc.frames[f].cels[0][b.y0 * doc.w + b.x0]; };
+    expect(["D", "E", "O"].map((c) => !!corner(c))).toEqual([true, true, false]);
   }
   expect(makeFont({ ...FONT, accents: false, color: "#ffffff" }).frames.length).toBe(BASIC.length);
 });

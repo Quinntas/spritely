@@ -4,6 +4,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pictureBudget } from "../shared/budget.ts";
 import { applyFix, type Finding, runChecks } from "../shared/checks.ts";
 import { blankFrame, cloneDoc, cloneFrame, compactColors, type DocWire, fromWire, isBlank, newDoc, shiftClips, type SpriteDoc, toWire, uid } from "../shared/doc.ts";
 import { sameLook } from "../shared/look.ts";
@@ -13,12 +14,12 @@ import { withJoints } from "../shared/parts.ts";
 import { Painter, SIGNS } from "../shared/script.ts";
 import type { PlanClip } from "../shared/templates.ts";
 import { tweenFrames } from "../shared/tween.ts";
-import type { Job, JobKind, JobParams, LiveState, ModelChoice } from "../shared/types.ts";
+import { type Job, type JobKind, type JobParams, type LiveState, type ModelChoice, workedFor } from "../shared/types.ts";
 import { publish } from "./bus.ts";
 import { access, getCredential, listCredentials } from "./credentials.ts";
 import * as store from "./db.ts";
-import { canPaint, clearFolder, direct, folderOf, hasThread, partsOf, sweepFolders, writeWith } from "./forge.ts";
-import { deliveredAt, layOut, pictureBudget, problems, secondLook, takeIn } from "./forge-brief.ts";
+import { clearFolder, direct, folderOf, hasThread, paintsNow, partsOf, sweepFolders, tryPainters, usedUp, wayOf, writeWith } from "./forge.ts";
+import { deliveredAt, hasPictures, layOut, problems, secondLook, takeIn } from "./forge-brief.ts";
 import { type Ask, LlmError, type Part, streamText, waitFrom } from "./llm.ts";
 import { Disconnected } from "./oauth.ts";
 import { buildParts, SYSTEM, type Task } from "./prompt.ts";
@@ -51,6 +52,14 @@ const labelOf = ({ credentialId, model }: ModelChoice): string => {
 /** What a limit stops: the connection, or in Sprite Forge only the agent that reached it. */
 const laneOf = ({ credentialId, model }: ModelChoice): string => (isForge(credentialId) ? `${credentialId}/${partsOf(model).agent.id}` : credentialId);
 
+/** Whose limit that is, for those who wait for it. */
+const holderOf = (choice: ModelChoice): string => (isForge(choice.credentialId) ? partsOf(choice.model).agent.label : getCredential(choice.credentialId).label);
+
+/** The agent works, but whoever paints for it has nothing left. */
+class NobodyPaints extends LlmError {
+  constructor(said: string) { super("limit", `Nobody can paint right now: “${said.slice(-300)}”`, waitFrom(said)); }
+}
+
 /** Frames one request draws at most; more in one answer gets sloppy. */
 const FRAMES_PER_STEP = 8;
 
@@ -58,7 +67,7 @@ const jobs = new Map<string, Job>();
 const running = new Map<string, AbortController>();
 const live = new Map<string, LiveState>();
 /** Connections that wait: until a time, or (undefined) until somebody does something. */
-const paused = new Map<string, { until?: number; tries: number; reason: string }>();
+const paused = new Map<string, { until?: number; tries: number; /** What to say of those that didn't run into it themselves. */ others: string }>();
 const blind = new Set<string>();
 let timer: Timer | undefined;
 
@@ -78,7 +87,7 @@ export const enqueue = (input: NewJob): Job => {
   const job: Job = {
     id: uid(), projectId: sprite.projectId, spriteId: sprite.id, spriteName: sprite.name, kind: input.kind, params: input.params, choice: input.choice,
     modelLabel: labelOf(input.choice),
-    status: "queued", createdAt: Date.now(),
+    status: "queued", createdAt: Date.now(), ...costOf(input),
   };
   put(job);
   pump();
@@ -89,7 +98,7 @@ export const enqueue = (input: NewJob): Job => {
 export const cancel = (id: string): Job => {
   const job = store.getJob(id);
   if (["done", "failed", "cancelled"].includes(job.status)) return job;
-  put({ ...job, status: "cancelled", endedAt: Date.now(), error: undefined, retryAt: undefined });
+  put({ ...rested(job), status: "cancelled", endedAt: Date.now(), error: undefined, retryAt: undefined });
   running.get(id)?.abort();
   dropWork(id);
   if (!running.has(id)) clearFolder(id);
@@ -105,13 +114,16 @@ export const retry = (ids: readonly string[], choice?: ModelChoice): void => {
     const next = choice ?? old.choice;
     const label = labelOf(next);
     paused.delete(laneOf(next));
-    put({ ...old, choice: next, status: "queued", error: undefined, retryAt: undefined, endedAt: undefined, modelLabel: label });
+    if (isForge(next.credentialId)) tryPainters(next);
+    const other = next.credentialId !== old.choice.credentialId || next.model !== old.choice.model;
+    put({ ...rested(old), ...(other ? { worked: undefined } : {}), choice: next, status: "queued", error: undefined, retryAt: undefined, endedAt: undefined, modelLabel: label, pictures: undefined, ...costOf({ ...old, choice: next }) });
   }
   pump();
 };
 
 /** Something about a connection changed: try it again. */
 export const wake = (credentialId: string): void => {
+  if (isForge(credentialId)) tryPainters();
   for (const lane of [...paused.keys()]) if (lane === credentialId || lane.startsWith(`${credentialId}/`)) paused.delete(lane);
   for (const job of jobs.values())
     if (job.choice.credentialId === credentialId && job.status === "waiting") put({ ...job, status: "queued", error: undefined, retryAt: undefined });
@@ -123,7 +135,7 @@ export const forgetSprite = (spriteId: string): void => {
 };
 
 export const resume = (): void => {
-  for (const job of store.unfinishedJobs()) put({ ...job, status: "queued", retryAt: undefined, error: undefined });
+  for (const job of store.unfinishedJobs()) put({ ...job, status: "queued", startedAt: undefined, retryAt: undefined, error: undefined });
   sweepFolders(new Set(jobs.keys()));
   pump();
 };
@@ -145,7 +157,7 @@ export const pump = (): void => {
     const stop = paused.get(id);
     if (stop && (stop.until === undefined || stop.until > now)) {
       if (stop.until) nextWake = Math.min(nextWake, stop.until);
-      if (job.status !== "waiting" || job.retryAt !== stop.until) put({ ...job, status: "waiting", error: stop.reason, retryAt: stop.until });
+      if (job.status !== "waiting" || job.retryAt !== stop.until) put({ ...job, status: "waiting", error: (job.status === "waiting" && job.error) || stop.others, retryAt: stop.until });
       continue;
     }
     const credential = listCredentials().find((c) => c.id === job.choice.credentialId);
@@ -165,12 +177,23 @@ export const pump = (): void => {
   if (Number.isFinite(nextWake)) timer = setTimeout(pump, Math.max(200, nextWake - now));
 };
 
-const pause = (lane: string, reason: string, wait?: number | "forever"): void => {
+/** The time of a run that is over goes to what was worked before. */
+const rested = (job: Job): Job => ({ ...job, worked: workedFor(job) || undefined, startedAt: undefined });
+
+/** Pictures a drawing may take, when somebody paints it. */
+const costOf = (input: NewJob): Pick<Job, "pictures"> => {
+  if (!isForge(input.choice.credentialId) || !paintsNow(input.choice)) return {};
+  /* what can't be planned says so when it is its turn */
+  try { return { pictures: plan(startDoc(input), input.kind, input.params, true).steps.reduce((n, s) => n + pictureBudget(s), 0) }; } catch { return {}; }
+};
+
+const pause = (job: Job, reason: string, wait?: number | "forever"): void => {
+  const lane = laneOf(job.choice);
   /* jobs that were already under way hit the same limit; that is one event */
   if ((paused.get(lane)?.until ?? 0) > Date.now()) return;
   const tries = (paused.get(lane)?.tries ?? 0) + 1;
   const delay = wait === "forever" ? undefined : (wait ?? Math.min(30 * 60_000, 60_000 * 2 ** (tries - 1)));
-  paused.set(lane, { reason, tries, ...(delay === undefined ? {} : { until: Date.now() + delay }) });
+  paused.set(lane, { others: wait === "forever" ? reason : `Waits for ${holderOf(job.choice)}, which reached a limit while it drew “${job.spriteName}”.`, tries, ...(delay === undefined ? {} : { until: Date.now() + delay }) });
 };
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -285,7 +308,7 @@ export const plan = (current: SpriteDoc, kind: JobKind, params: JobParams, whole
 };
 
 /** The document of the sprite, or of the take this job starts from. */
-const startDoc = (job: Job): SpriteDoc => (job.params.takeId ? fromWire(store.getTake(job.params.takeId).doc) : store.getDoc(job.spriteId));
+const startDoc = (job: Pick<Job, "params" | "spriteId">): SpriteDoc => (job.params.takeId ? fromWire(store.getTake(job.params.takeId).doc) : store.getDoc(job.spriteId));
 
 const phaseOf = (step: Step, index: number, all: Step[], doc: SpriteDoc): string => {
   if (step.mode === "review") return "Checking its own drawing";
@@ -294,28 +317,63 @@ const phaseOf = (step: Step, index: number, all: Step[], doc: SpriteDoc): string
   return drawing > 1 ? `Drawing part ${index + 1} of ${drawing}` : "Drawing";
 };
 
+/** Work that was planned for a painter, cut the way a model wants it that writes the pixels. What is drawn stays. */
+const recut = (work: Work): Work => ({
+  ...work, whole: undefined,
+  steps: work.steps.flatMap((s, n): Step[] => {
+    if (n < work.next) return [s];
+    const { parts, ...step } = s;
+    if (parts) return step.mode === "review" ? [step] : parts.map((layer) => ({ ...step, layer }));
+    return Array.from({ length: Math.ceil(s.editable.length / FRAMES_PER_STEP) }, (_, i) => ({ ...s, editable: s.editable.slice(i * FRAMES_PER_STEP, (i + 1) * FRAMES_PER_STEP) }));
+  }),
+});
+/** Whether Sprite Forge makes the next step as one painting, or a model writes its pixels. */
+const goesWhole = async (job: Job, work: Work | undefined): Promise<boolean> => {
+  if (!isForge(job.choice.credentialId)) return false;
+  const way = await wayOf(job.choice);
+  /* what was begun in pixels ends in pixels, or half of it would look different */
+  if (way === "paint") return partsOf(job.choice.model).agent.paints || !work?.next || !!work.whole;
+  /* without a painter it can still look over what was painted, or make something of what another agent left */
+  return way === "read" && !!work?.whole && (work.steps[work.next]?.mode === "review" || (hasPictures(folderOf(job.id)) && !hasThread(job.id, job.choice)));
+};
+const WROTE = "The painters had nothing left, so the pixels were written instead.";
+const begin = (job: Job, whole: boolean): Work => {
+  const { doc, steps } = plan(startDoc(job), job.kind, job.params, whole);
+  return { doc: toWire(doc), steps, next: 0, notes: [], ...(whole ? { whole } : {}) };
+};
+
+/** A limit that is over before anybody would mind; one that doesn't say is short with a provider, and long with a plan. */
+const passesSoon = (job: Job, error: LlmError): boolean => (error.retryAfterMs ?? (isForge(job.choice.credentialId) ? Number.POSITIVE_INFINITY : 60_000)) <= 10 * 60_000;
+
 const run = async (job: Job): Promise<void> => {
   const controller = new AbortController();
   const { signal } = controller;
   running.set(job.id, controller);
-  put({ ...job, status: "running", startedAt: job.startedAt ?? Date.now(), error: undefined, retryAt: undefined });
+  put({ ...job, status: "running", startedAt: Date.now(), error: undefined, retryAt: undefined });
   try {
     let work = loadWork(job.id);
-    const whole = isForge(job.choice.credentialId) && (await canPaint(job.choice));
-    /* nothing is drawn yet and the other kind of model goes on: it wants the work cut its own way */
-    if (!work || (work.next === 0 && !!work.whole !== whole)) {
-      const { doc, steps } = plan(startDoc(job), job.kind, job.params, whole);
-      work = { doc: toWire(doc), steps, next: 0, notes: [], ...(whole ? { whole } : {}) };
-      saveWork(job.id, work);
-    }
-    while (work.next < work.steps.length) {
-      const step = work.steps[work.next];
+    const written = async (): Promise<string[]> => (isForge(job.choice.credentialId) && (await wayOf(job.choice)) === "read" ? [WROTE] : []);
+    while (!work || work.next < work.steps.length) {
+      const whole = await goesWhole(job, work);
+      /* the other kind of model goes on: it wants the work cut its own way */
+      if (!work || (!work.next && !!work.whole !== whole)) { work = begin(job, whole); if (!whole) work.notes.push(...(await written())); saveWork(job.id, work); }
+      else if (work.whole && !whole) { work = recut(work); work.notes.push(...(await written())); saveWork(job.id, work); }
+      const step: Step = work.steps[work.next];
       let result: { doc: SpriteDoc; notes: string[] };
       try {
         result = await (whole ? forge : perform)(job, work, step, signal);
       } catch (error) {
-        /* a drawing that is finished is worth keeping even when the second look failed for good */
-        if (signal.aborted || step.mode !== "review" || !(error instanceof LlmError) || error.kind === "limit" || error.kind === "auth") throw error;
+        if (signal.aborted || !(error instanceof LlmError)) throw error;
+        /* whoever directs still has an allowance of its own, and draws with that */
+        if (error instanceof NobodyPaints && step.mode !== "review" && (await wayOf(job.choice)) === "read") {
+          work = work.next ? recut(work) : begin(job, false);
+          work.notes.push(WROTE);
+          saveWork(job.id, work);
+          continue;
+        }
+        /* a drawing that is finished is worth keeping even when the second look failed, or would have to wait for hours */
+        if (step.mode !== "review" || error.kind === "auth" || (error.kind === "limit" && passesSoon(job, error))) throw error;
+        if (error.kind === "limit" && !(error instanceof NobodyPaints && !partsOf(job.choice.model).agent.paints)) pause(job, error.message, error.retryAfterMs);
         work.notes.push(`The second look was skipped: ${error.message}`);
         work.next = work.steps.length;
         saveWork(job.id, work);
@@ -330,12 +388,12 @@ const run = async (job: Job): Promise<void> => {
   } catch (error) {
     if (signal.aborted) return;
     const message = error instanceof Error ? error.message : String(error);
-    const current = jobs.get(job.id) ?? job;
+    const current = rested(jobs.get(job.id) ?? job);
     if (error instanceof LlmError && error.kind === "limit") {
-      pause(laneOf(job.choice), message, error.retryAfterMs);
+      pause(job, message, error.retryAfterMs);
       put({ ...current, status: "waiting", error: message, retryAt: paused.get(laneOf(job.choice))?.until });
     } else if (error instanceof Disconnected || (error instanceof LlmError && error.kind === "auth")) {
-      pause(laneOf(job.choice), message, "forever");
+      pause(job, message, "forever");
       put({ ...current, status: "waiting", error: message, retryAt: undefined });
     } else {
       put({ ...current, status: "failed", error: message, endedAt: Date.now() });
@@ -355,14 +413,14 @@ const carriedOn = (job: Job, work: Work, step: Step): Work => {
   return isOutfit(doc) ? { ...work, doc: toWire(carryOutfit(doc, 0, range(1, doc.frames.length - 1))) } : work;
 };
 
-const MOTION = ["pop", "tear", "reach", "loose", "baseline"];
+const MOTION = ["pop", "tear", "reach", "loose", "baseline", "recolour"];
 /** What was measured in frames of a job, that a repair or another look could change. */
 const measured = (job: Job, doc: SpriteDoc, frames: ReadonlySet<number>): Finding[] =>
   runChecks(doc, store.contextFor(store.getMeta(job.spriteId).kind, store.projectFor(store.getMeta(job.spriteId)))).flatMap((f) => {
     const mine = f.frames?.filter((i) => frames.has(i));
     return f.frames ? (mine!.length ? [{ ...f, frames: mine! }] : []) : [f];
   });
-/** Frames that still jump, tear or come loose after the last look get one more, by themselves. */
+/** Frames that still jump, tear, change colour or come loose after the last look get one more, by themselves. */
 const lookAgain = (job: Job, work: Work): Work => {
   const last = work.steps.at(-1);
   if (work.again || !job.params.passes || work.next < work.steps.length || last?.mode !== "review" || last.parts) return work;
@@ -408,7 +466,7 @@ const finish = (job: Job, work: Work): void => {
     spriteId: job.spriteId, jobId: job.id, label: job.modelLabel, note: work.notes.join(" "), status: first ? "used" : "open", remark: "", doc, findings,
   });
   dropWork(job.id);
-  put({ ...(jobs.get(job.id) ?? job), status: "done", endedAt: Date.now(), takeId: take.id });
+  put({ ...rested(jobs.get(job.id) ?? job), status: "done", endedAt: Date.now(), takeId: take.id });
   publish({ type: "take", spriteId: job.spriteId });
   publish({ type: "sprite", sprite: store.getMeta(job.spriteId) });
 };
@@ -549,11 +607,22 @@ const forge = async (job: Job, work: Work, step: Step, signal: AbortSignal): Pro
       try { state.base = toWire(takeIn(dir, doc, step.editable, step)); seen = now; show(); } catch { /* wait */ }
     },
   });
-  let said = await send(interrupted ? "You were interrupted. Look at what is there and go on; deliver when it is done." : review ? secondLook(found, task) : undefined);
+  /* an earlier run of another agent got as far as delivering this; a second one would only make it again */
+  if (!review && interrupted && deliveredAt(dir) && !hasThread(job.id, job.choice)) {
+    try { return { doc: takeIn(dir, doc, step.editable, step), notes: ["Delivered before the model was changed."] }; } catch { /* not all of it */ }
+  }
+  /* what was delivered counts, whatever happened to the agent afterwards */
+  const before = review ? deliveredAt(dir) : 0;
+  const saved = (error: unknown): { doc: SpriteDoc; notes: string[] } => {
+    if (signal.aborted || !(error instanceof LlmError) || deliveredAt(dir) <= before) throw error;
+    try { return { doc: takeIn(dir, doc, step.editable, step), notes: [`It was stopped after it had delivered this: ${error.message}`] }; } catch { throw error; }
+  };
+  let said: string;
+  try { said = await send(interrupted ? "You were interrupted. Look at what is there and go on; deliver when it is done." : review ? secondLook(found, task) : undefined); } catch (error) { return saved(error); }
   /* the agent may go on when whoever paints for it has nothing left; that passes, so it is no failure */
-  const spent = () => { if (!deliveredAt(dir) && /usage limit|rate.?limit|quota|exhausted/i.test(said)) throw new LlmError("limit", `Nobody can paint right now: “${said.slice(-300)}”`, waitFrom(said)); };
+  const spent = () => { if (!deliveredAt(dir) && /usage limit|rate.?limit|quota|exhausted/i.test(said)) { const nobody = new NobodyPaints(said); usedUp(job.choice, nobody.retryAfterMs); throw nobody; } };
   spent();
-  if (!review && !deliveredAt(dir)) said = await send("Nothing was delivered: out/ has no result. Finish what is missing and run the delivery now; say why if it can't be done.");
+  if (!review && !deliveredAt(dir)) try { said = await send("Nothing was delivered: out/ has no result. Finish what is missing and run the delivery now; say why if it can't be done."); } catch (error) { return saved(error); }
   spent();
   if (!deliveredAt(dir)) throw new LlmError("other", said ? `Nothing was delivered: “${said.slice(0, 200)}”` : "Sprite Forge delivered nothing.");
   return { doc: takeIn(dir, doc, step.editable, step), notes: said ? [said.replace(/\s+/g, " ").slice(0, 500)] : [] };

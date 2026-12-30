@@ -1,20 +1,12 @@
 /** The folder a Sprite Forge drawing is made in: the task, the pictures that belong to it, and what comes back. */
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pictureBudget } from "../shared/budget.ts";
 import { type Finding, runChecks } from "../shared/checks.ts";
 import { type Anchor, artOf, cloneDoc, compactColors, flatten, MAX_COLORS, type SpriteDoc, resizeDoc } from "../shared/doc.ts";
 import { describeRemark } from "../shared/remarks.ts";
 import { contactSheet, decodePng, framePicture, markedSheet, type Picture } from "./png.ts";
 import { aboutLayer, frameList, projectText, type Task, taskText } from "./prompt.ts";
-
-/** Pictures the image model may paint for a task; each one costs a good part of a minute and some of the plan. */
-export const pictureBudget = (task: Pick<Task, "mode" | "editable" | "context" | "parts">): number => {
-  if (task.mode === "review") return 2;
-  if (task.parts) return Math.min(16, 2 + 2 * task.parts.length);
-  if (task.mode === "edit" || task.mode === "inbetween") return 4;
-  const more = Math.min(12, 2 * Math.ceil(Math.max(0, task.editable.length - (task.context.length ? 0 : 2)) / 6));
-  return (task.context.length ? 2 : 4) + (task.editable.length > 1 ? 2 : 0) + more;
-};
 
 const filled = (doc: SpriteDoc, frame: number) => flatten(doc, frame).some((v) => v !== 0);
 const name = (frame: number) => `${String(frame).padStart(3, "0")}.png`;
@@ -155,6 +147,9 @@ interface Delivery { w: number; h: number; pivot: { x: number; y: number }; anch
 
 /** When something was last delivered; 0 for never. */
 export const deliveredAt = (dir: string): number => { try { return statSync(join(dir, "out/result.json")).mtimeMs; } catch { return 0; } };
+
+/** Whether an earlier run left pictures behind that somebody else can go on from. */
+export const hasPictures = (dir: string): boolean => { try { return readdirSync(join(dir, "work"), { recursive: true }).some((f) => /\.(png|jpe?g|webp)$/i.test(String(f))); } catch { return false; } };
 
 /** The drawing with the delivered frames in it. The canvas grows when the delivery needed more room. */
 export const takeIn = (dir: string, doc: SpriteDoc, editable: readonly number[], places: Places = {}): SpriteDoc => {
