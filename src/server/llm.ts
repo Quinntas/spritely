@@ -35,8 +35,9 @@ export const waitFrom = (text: string, now = new Date()): number | undefined => 
   if (!clock) return undefined;
   const at = new Date(now);
   at.setHours((Number(clock[1]) % (clock[3] ? 12 : 24)) + (/pm/i.test(clock[3] ?? "") ? 12 : 0), Number(clock[2]), 0, 0);
-  if (at <= now) at.setDate(at.getDate() + 1);
-  return at.getTime() - now.getTime();
+  /* only the minute is named: it is over before one asks again, and just after it the service may still be a moment late */
+  const wait = at.getTime() + 60_000 - now.getTime();
+  return wait > 0 ? wait : wait > -30 * 60_000 ? 60_000 : wait + 86_400_000;
 };
 
 /** Seconds, or a date. */

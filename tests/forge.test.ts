@@ -241,8 +241,10 @@ test("reads PNGs with every filter, and refuses what isn't one", () => {
 
 test("knows how long a limit lasts", () => {
   expect(waitFrom("Usage limit reached. Try again in 2 hours 5 minutes.")).toBe(7_500_000);
-  expect(waitFrom("try again at 3:45 PM.", new Date(2026, 0, 1, 14, 45))).toBe(3_600_000);
-  expect(waitFrom("try again at 12:10 AM", new Date(2026, 0, 1, 23, 10))).toBe(3_600_000);
+  expect(waitFrom("try again at 3:45 PM.", new Date(2026, 0, 1, 14, 45))).toBe(3_660_000);
+  expect(waitFrom("try again at 8:17 PM.", new Date(2026, 0, 1, 20, 17, 3))).toBe(57_000);
+  expect(waitFrom("try again at 8:17 PM.", new Date(2026, 0, 1, 20, 18, 30))).toBe(60_000);
+  expect(waitFrom("try again at 12:10 AM", new Date(2026, 0, 1, 23, 10))).toBe(3_660_000);
   expect(waitFrom("Your quota will reset after 4h32m50s.")).toBe(16_370_000);
   expect(waitFrom("exhausted quota (HTTP 429, resetting in about 4 hours and 33 minutes)")).toBe(16_380_000);
   expect(waitFrom("You are out of credits")).toBeUndefined();
