@@ -4,7 +4,7 @@ import { flatten, type SpriteDoc } from "../shared/doc.ts";
 import type { PlanClip } from "../shared/templates.ts";
 import { encodeFrames, encodeKeys } from "../shared/script.ts";
 import { describeRemark, type Remark } from "../shared/remarks.ts";
-import type { Project } from "../shared/types.ts";
+import type { Looked } from "../shared/look.ts";
 import type { Part } from "./llm.ts";
 import { contactSheet, markedSheet } from "./png.ts";
 
@@ -68,8 +68,10 @@ const KINDS: Record<SpriteKind, string> = {
 export const frameList = (frames: readonly number[]): string =>
   frames.length > 2 && frames.at(-1)! - frames[0] === frames.length - 1 ? `${frames[0]} to ${frames.at(-1)}` : frames.join(", ");
 
-export const projectText = (project: Project): string => {
+export const projectText = (project: Looked): string => {
   const out = [`# The game's look\n${project.style.trim() || "Crisp single-pixel art."}`];
+  if (project.own) out.push(`# This sprite looks different\n${project.own}\nIt is part of the game, but meant to stand out from it: wherever this says something else than the game's look, this counts, in subject, shapes, materials and mood. How single pixels are set, where the light comes from, the outline and the sizes stay those of the game.`);
+  else out.push("The game's look is the rule for what the description of a sprite leaves open. Where the description asks for something else, follow the description.");
   if (project.rules.length) out.push(`# Standing remarks from the person\n${project.rules.map((r) => `- ${r}`).join("\n")}`);
   const size = [
     project.tile ? `One block of the world is ${project.tile}x${project.tile} pixels.` : "",
@@ -81,14 +83,15 @@ export const projectText = (project: Project): string => {
       `# Palette (${project.lock ? "only these colours exist" : "prefer these colours"}), dark to light\n` +
       project.palette.map((r) => `${r.name}0-${r.name}${r.colors.length - 1}: ${r.colors.join(" ")}${r.use ? `  (${r.use})` : ""}`).join("\n"),
     );
+  else out.push("# Colours\nNo palette is given. Choose few colours yourself that fit what is described, as ramps of three to five tones from dark to light, and keep to the same ones in every frame.");
   return out.join("\n\n");
 };
 
 export interface Example { name: string; doc: SpriteDoc }
-export interface Picture { name: string; note: string; png: Uint8Array }
+export interface Picture { name: string; note: string; png: Uint8Array; /** Chosen for this sprite instead of the project's. */ own?: boolean }
 
 export interface Task {
-  project: Project;
+  project: Looked;
   name: string;
   kind: SpriteKind;
   brief: string;
@@ -155,7 +158,7 @@ export const buildParts = (task: Task): Part[] => {
     text(`${encodeKeys(example.doc, project.palette)}\n${encodeFrames(example.doc, [0])}`);
   }
   for (const picture of task.pictures) {
-    text(`# Reference "${picture.name}"${picture.note ? `: ${picture.note}` : ""}. Learn from it; redraw in this game's look and size.`);
+    text(`# Reference "${picture.name}"${picture.note ? `: ${picture.note}` : ""}. ${picture.own ? "This sprite should look like it; redraw it in the pixels and sizes of this game." : "Learn from it; redraw in this game's look and size."}`);
     parts.push({ type: "image", png: picture.png });
   }
 

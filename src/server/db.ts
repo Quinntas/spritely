@@ -5,6 +5,7 @@ import type { SpriteKind } from "../shared/checks.ts";
 import { type DocWire, fromWire, type SpriteDoc, toWire, uid } from "../shared/doc.ts";
 import { runChecks } from "../shared/checks.ts";
 import { DEFAULT_PALETTE, type Ramp } from "../shared/palette.ts";
+import { type Looked, lookOf, type OwnLook } from "../shared/look.ts";
 import type { Job, Project, Reference, SpriteFull, SpriteMeta, SpriteStatus, Take } from "../shared/types.ts";
 
 export const DATA_DIR = resolve(process.env.SPRITELY_DATA ?? "data");
@@ -28,6 +29,7 @@ create table if not exists sprites (
   brief text not null, w integer not null, h integer not null, frames integer not null, findings integer not null,
   doc text not null, rev integer not null, created_at integer not null, updated_at integer not null
 );
+create table if not exists looks (sprite_id text primary key references sprites(id) on delete cascade, body text not null);
 create index if not exists sprites_project on sprites(project_id);
 create table if not exists history (
   id text primary key, sprite_id text not null references sprites(id) on delete cascade,
@@ -111,10 +113,11 @@ export const deleteProject = (id: string): void => void db.query("delete from pr
 /* ---- sprites ---- */
 
 const META = `id, project_id, name, folder, kind, status, example, brief, w, h, frames, findings, rev, updated_at,
+  (select body from looks l where l.sprite_id = sprites.id) as look,
   (select count(*) from takes t where t.sprite_id = sprites.id and t.status = 'open') as open_takes`;
 
 const toMeta = (r: Row): SpriteMeta => ({
-  id: r.id, projectId: r.project_id, name: r.name, folder: r.folder, kind: r.kind, status: r.status, example: !!r.example, brief: r.brief,
+  id: r.id, projectId: r.project_id, name: r.name, folder: r.folder, kind: r.kind, status: r.status, example: !!r.example, brief: r.brief, ...(r.look ? { look: JSON.parse(r.look) } : {}),
   w: r.w, h: r.h, frames: r.frames, rev: r.rev, updatedAt: r.updated_at, openTakes: r.open_takes, findings: r.findings,
 });
 
@@ -127,14 +130,22 @@ export const getSprite = (id: string): SpriteFull => {
 };
 export const getDoc = (id: string): SpriteDoc => fromWire(getSprite(id).doc);
 
+/** The project as this sprite sees it. */
+export const projectFor = (sprite: Pick<SpriteMeta, "projectId" | "look">): Looked => lookOf(getProject(sprite.projectId), sprite.look);
+const saveLook = (id: string, look: OwnLook | undefined): void => {
+  if (look) db.query("insert into looks values (?,?) on conflict(sprite_id) do update set body = excluded.body").run(id, JSON.stringify(look));
+  else db.query("delete from looks where sprite_id = ?").run(id);
+};
+
 export const contextFor = (kind: SpriteKind, project: Project) => ({ kind, ramps: project.palette, lock: project.lock, figure: project.figure });
 
-export const createSprite = (input: { projectId: string; name: string; folder?: string; kind: SpriteKind; brief?: string; doc: SpriteDoc }): SpriteMeta => {
+export const createSprite = (input: { projectId: string; name: string; folder?: string; kind: SpriteKind; brief?: string; look?: OwnLook; doc: SpriteDoc }): SpriteMeta => {
   const id = uid();
-  const findings = runChecks(input.doc, contextFor(input.kind, getProject(input.projectId))).length;
+  const findings = runChecks(input.doc, contextFor(input.kind, projectFor(input))).length;
   db.query(`insert into sprites (id, project_id, name, folder, kind, status, example, brief, w, h, frames, findings, doc, rev, created_at, updated_at)
     values (?,?,?,?,?,'draft',0,?,?,?,?,?,?,1,?,?)`)
     .run(id, input.projectId, input.name, input.folder ?? "", input.kind, input.brief ?? "", input.doc.w, input.doc.h, input.doc.frames.length, findings, packDoc(input.doc), now(), now());
+  if (input.look) saveLook(id, input.look);
   return getMeta(id);
 };
 
@@ -144,16 +155,17 @@ export class Conflict extends Error {}
 export const saveDoc = (id: string, doc: SpriteDoc, rev?: number): SpriteMeta => {
   const meta = getMeta(id);
   if (rev !== undefined && rev !== meta.rev) throw new Conflict("This sprite was changed somewhere else");
-  const findings = runChecks(doc, contextFor(meta.kind, getProject(meta.projectId))).length;
+  const findings = runChecks(doc, contextFor(meta.kind, projectFor(meta))).length;
   db.query("update sprites set doc = ?, w = ?, h = ?, frames = ?, findings = ?, rev = rev + 1, updated_at = ? where id = ?")
     .run(packDoc(doc), doc.w, doc.h, doc.frames.length, findings, now(), id);
   return getMeta(id);
 };
 
-export const patchSprite = (id: string, patch: Partial<{ name: string; folder: string; kind: SpriteKind; status: SpriteStatus; example: boolean; brief: string }>): SpriteMeta => {
+export const patchSprite = (id: string, patch: Partial<{ name: string; folder: string; kind: SpriteKind; status: SpriteStatus; example: boolean; brief: string; look: OwnLook | undefined }>): SpriteMeta => {
   const m = { ...getMeta(id), ...patch };
   db.query("update sprites set name = ?, folder = ?, kind = ?, status = ?, example = ?, brief = ?, updated_at = ? where id = ?")
     .run(m.name, m.folder, m.kind, m.status, m.example ? 1 : 0, m.brief, now(), id);
+  if ("look" in patch) saveLook(id, patch.look);
   return getMeta(id);
 };
 export const deleteSprite = (id: string): void => void db.query("delete from sprites where id = ?").run(id);
@@ -236,7 +248,7 @@ if (listProjects().length === 0) createProject("My game");
 /** Runs the checks again after the palette or the sizes changed. Returns the sprites whose count moved. */
 export const recheck = (project: Project, only?: string): string[] =>
   (only ? [getMeta(only)] : listSprites(project.id)).flatMap((s) => {
-    const n = runChecks(getDoc(s.id), contextFor(s.kind, project)).length;
+    const n = runChecks(getDoc(s.id), contextFor(s.kind, lookOf(project, s.look))).length;
     if (n === s.findings) return [];
     db.query("update sprites set findings = ? where id = ?").run(n, s.id);
     return [s.id];

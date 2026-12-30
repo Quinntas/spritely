@@ -10,7 +10,7 @@ import { packRects, planSheet, sheetData } from "../shared/sheet.ts";
 import type { ExportOptions } from "../shared/types.ts";
 import { blankPicture, encodePng, paint } from "./png.ts";
 
-export interface Entry { name: string; folder: string; doc: SpriteDoc }
+export interface Entry { name: string; folder: string; doc: SpriteDoc; /** Whose names the text uses for colours. */ ramps?: readonly Ramp[] }
 
 /** Safe in file names on every system. */
 export const fileName = (text: string): string =>
@@ -43,7 +43,7 @@ const gif = (doc: SpriteDoc, frames: readonly number[], scale: number): Uint8Arr
 const text = (value: string) => new TextEncoder().encode(value);
 const json = (value: unknown) => text(`${JSON.stringify(value, null, 2)}\n`);
 
-export const buildExport = (entries: readonly Entry[], options: ExportOptions, ramps: readonly Ramp[], atlasName = "atlas"): Record<string, Uint8Array> => {
+export const buildExport = (entries: readonly Entry[], options: ExportOptions, atlasName = "atlas"): Record<string, Uint8Array> => {
   const files: Record<string, Uint8Array> = {};
   const taken = new Set<string>();
   const named = entries.map((e) => {
@@ -56,7 +56,7 @@ export const buildExport = (entries: readonly Entry[], options: ExportOptions, r
   });
   const { scale } = options;
 
-  for (const { doc, path, name } of named) {
+  for (const { doc, path, name, ramps = [] } of named) {
     const plan = planSheet(doc, options);
     /* a background or a thing in parts is put together by the game, so its layers always come apart */
     const apart = (options.sheet || options.data) && doc.layers.some((l) => l.scroll !== undefined || l.joint);

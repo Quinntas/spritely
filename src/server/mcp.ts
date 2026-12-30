@@ -10,6 +10,7 @@ import * as edit from "../shared/edit.ts";
 import { cutSprites, readSheet, type Source } from "../shared/importing.ts";
 import { effortsFor, MAX_PARALLEL } from "../shared/models.ts";
 import { guideOf, isOutfit, refit } from "../shared/outfit.ts";
+import { lookOf as lookedAt, NEW_LOOK, type OwnLook } from "../shared/look.ts";
 import { colorByName, normalizeHex, paletteColors, type Ramp } from "../shared/palette.ts";
 import { addPoses, MOTIONS, type MotionId, motionPoses, partsOf, type Pose } from "../shared/parts.ts";
 import { detectScale } from "../shared/pixelize.ts";
@@ -37,7 +38,8 @@ The usual way:
 5. view_sprite to look at the result. The first drawing of a sprite is put in place; later ones are takes that wait for decide_take.
 6. request_drawings for changes and animations, or draw_pixels and edit_sprite to do it yourself.
 7. For a whole game: draw repeating tiles and cut every edge and corner from them with make_blocks; clothes and armour are kind "outfit" with the \`wearer\`; backgrounds that scroll in layers are kind "background"; huge creatures are kind "boss", drawn in parts that move_parts animates; panels, buttons and bars are kind "interface".
-8. export_sprites writes files into the game's folder and replaces those of the same name.
+8. Something that should not look like the rest, such as an alien in a medieval game, gets a \`look\` of its own: what is different, its colours, its references. The project stays as it is.
+9. export_sprites writes files into the game's folder and replaces those of the same name.
 
 Drawings and their frames count from 0; x from the left, y from the top. Keys and sign-ins for models are only entered by the person, in Spritely itself.`;
 
@@ -71,6 +73,11 @@ const asked = {
   second_looks: whole(0, 4).default(1).describe("How often the model checks its own work and corrects it"),
   references: z.array(z.string()).max(6).optional().describe("Ids of reference pictures to show, besides those that always are"),
 };
+const OWN_LOOK = z.object({
+  style: z.string().max(20_000).optional().describe("What is different about it, such as \"alien: chitin and glowing veins, nothing made by hand\". It counts before the project's style"),
+  palette: z.string().max(100_000).optional().describe("Its own colours, written as in configure_project; \"project\" for the project's. Left out, the model chooses what fits"),
+  references: z.array(z.string()).max(6).optional().describe("Ids of the only reference pictures to show. Left out, none: the project's belong to its usual look"),
+}).optional().describe("Only for something that should look different from the rest of the game, such as an alien in a medieval one. Everything else follows the project");
 /* which frames a change is for; one shape for all, since not every agent understands alternatives in a schema */
 const change = z.object({
   do: z.enum([
@@ -234,7 +241,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
   const open = async (id: string) => ask<Opened>("GET", `/projects/${id}`);
   const spriteOf = async (id: string): Promise<{ full: SpriteFull; doc: SpriteDoc; project: Project }> => {
     const full = await ask<SpriteFull>("GET", `/sprites/${encodeURIComponent(id)}`);
-    return { full, doc: fromWire(full.doc), project: (await open(full.projectId)).project };
+    return { full, doc: fromWire(full.doc), project: lookedAt((await open(full.projectId)).project, full.look) };
   };
 
   /** Drawing needs a look somebody decided on; the one a new project starts with fits no game. */
@@ -257,10 +264,17 @@ export const agentTools = (send: Send, version: string): McpServer => {
     });
   };
 
+  const paletteOf = (text: string) => ask<Ramp[]>("POST", "/palette", { text });
+  const lookFrom = async (l: NonNullable<z.infer<typeof OWN_LOOK>>): Promise<OwnLook> => {
+    const palette = l.palette?.trim().toLowerCase() === "project" ? undefined : l.palette?.trim() ? await paletteOf(l.palette) : NEW_LOOK.palette;
+    return { ...(l.style?.trim() ? { style: l.style } : {}), ...(palette ? { palette } : {}), references: l.references ?? NEW_LOOK.references };
+  };
+
   /* ---- telling the agent ---- */
 
   const aboutProject = (p: Project) => ({ id: p.id, name: p.name, folder: p.folder, export_path: p.exportDir });
-  const aboutSprite = (s: SpriteMeta) => ({ id: s.id, name: s.name, folder: s.folder, kind: s.kind, size: `${s.w}x${s.h}`, frames: s.frames, status: s.status, ...(s.example ? { example: true } : {}), ...(s.openTakes ? { open_takes: s.openTakes } : {}), ...(s.findings ? { findings: s.findings } : {}) });
+  const aboutSprite = (s: SpriteMeta) => ({ id: s.id, name: s.name, folder: s.folder, kind: s.kind, size: `${s.w}x${s.h}`, frames: s.frames, status: s.status, ...(s.example ? { example: true } : {}), ...(s.look ? { looks_different: true } : {}), ...(s.openTakes ? { open_takes: s.openTakes } : {}), ...(s.findings ? { findings: s.findings } : {}) });
+  const aboutLook = (l: OwnLook) => ({ ...(l.style ? { style: l.style } : {}), palette: l.palette ? (l.palette.length ? l.palette.map((r) => `${r.name}: ${r.colors.join(" ")}`) : "left to the model") : "the project's", references: l.references ?? "the project's" });
   const aboutJob = (j: Job) => ({
     drawing: j.id, sprite: j.spriteId, name: j.spriteName, kind: j.kind, model: j.modelLabel, status: j.status, ...(j.error ? { error: j.error } : {}), ...(j.takeId ? { take: j.takeId } : {}),
     ...(j.retryAt ? { tries_again_in_seconds: Math.max(0, Math.round((j.retryAt - Date.now()) / 1000)) } : {}), ...(j.startedAt ? { seconds: Math.round(((j.endedAt ?? Date.now()) - j.startedAt) / 1000) } : {}),
@@ -297,7 +311,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
     };
   });
   const lookOf = async (i: Look, before?: Project) => ({
-    ...(i.style !== undefined ? { style: i.style } : {}), ...(i.rules ? { rules: i.rules } : {}), ...(i.palette ? { palette: await ask<Ramp[]>("POST", "/palette", { text: i.palette }) } : {}),
+    ...(i.style !== undefined ? { style: i.style } : {}), ...(i.rules ? { rules: i.rules } : {}), ...(i.palette ? { palette: await paletteOf(i.palette) } : {}),
     ...(i.only_palette !== undefined ? { lock: i.only_palette } : {}), ...(i.tile !== undefined ? { tile: i.tile } : {}), ...(i.figure !== undefined ? { figure: i.figure } : {}),
     ...(i.folder !== undefined ? { folder: i.folder } : {}), ...(i.export_path !== undefined ? { exportDir: i.export_path } : {}),
     ...(i.folder_export_paths ? { exportDirs: { ...before?.exportDirs, ...Object.fromEntries(i.folder_export_paths.map((x) => [x.folder, x.path])) } } : {}),
@@ -332,16 +346,17 @@ export const agentTools = (send: Send, version: string): McpServer => {
       name: z.string().min(1).max(40), shows: z.string().max(2000).default("").describe("What belongs on it"), scroll: z.number().min(0).max(4).optional().describe("background: pixels it moves when the view moves one; 0 stands still"),
       on: z.string().optional().describe("boss: the part that carries it"),
     })).max(12).optional().describe(`background, boss: layers or parts, back to front. Left out: ${LAYERS.background!.map((l) => l.name).join(", ")}; ${LAYERS.boss!.map((l) => l.name).join(", ")}`),
-    border: whole(0, 128).optional().describe("interface: pixels at each side that stay when the game stretches it; what lies between repeats"),
+    border: whole(0, 128).optional().describe("interface: pixels at each side that stay when the game stretches it; what lies between repeats"), look: OWN_LOOK,
   };
   const things = z.array(z.object(thing)).min(1).max(200);
-  const create = (p: Project, items: z.infer<typeof things>) => ask<SpriteMeta[]>("POST", "/sprites/batch", {
-    projectId: p.id, items: items.map((t) => { const [w, h] = usualSize(t.kind, p); return { name: t.name, brief: t.description, kind: t.kind, folder: t.folder, w: t.width ?? w, h: t.height ?? h, ...(t.wearer ? { wearer: t.wearer } : {}), ...(t.layers ? { layers: t.layers } : {}), ...(t.border ? { border: t.border } : {}) }; }),
+  const create = async (p: Project, items: z.infer<typeof things>) => ask<SpriteMeta[]>("POST", "/sprites/batch", {
+    projectId: p.id, items: await Promise.all(items.map(async (t) => { const [w, h] = usualSize(t.kind, p); return { name: t.name, brief: t.description, kind: t.kind, folder: t.folder, w: t.width ?? w, h: t.height ?? h, ...(t.wearer ? { wearer: t.wearer } : {}), ...(t.layers ? { layers: t.layers } : {}), ...(t.border ? { border: t.border } : {}), ...(t.look ? { look: await lookFrom(t.look) } : {}) }; })),
   });
   tool("create_sprites", WRITES, "Makes empty sprites, to draw on yourself with draw_pixels. To have a model draw, use generate_sprites.", { project, items: things }, async (i) => (await create(await projectOf(i.project), i.items)).map(aboutSprite));
-  tool("update_sprites", WRITES, "Changes name, folder, kind, description or status of sprites. `example` shows an approved sprite to models as a pattern for the look.", {
+  tool("update_sprites", WRITES, "Changes name, folder, kind, description, status or look of sprites. `example` shows an approved sprite to models as a pattern for the look.", {
     sprites, name: z.string().min(1).max(80).optional(), folder: z.string().max(120).optional(), kind: KIND.optional(), description: z.string().max(20_000).optional(), status: z.enum(["draft", "approved"]).optional(), example: z.boolean().optional(),
-  }, async ({ sprites: ids, description, ...patch }) => (await ask<SpriteMeta[]>("PATCH", "/sprites", { ids, patch: { ...patch, ...(description === undefined ? {} : { brief: description }) } })).map(aboutSprite));
+    look: OWN_LOOK, like_the_project: z.boolean().default(false).describe("Takes a look of its own away again"),
+  }, async ({ sprites: ids, description, look, like_the_project, ...patch }) => (await ask<SpriteMeta[]>("PATCH", "/sprites", { ids, patch: { ...patch, ...(description === undefined ? {} : { brief: description }), ...(like_the_project ? { look: null } : look ? { look: await lookFrom(look) } : {}) } })).map(aboutSprite));
   tool("duplicate_sprites", WRITES, "Copies sprites.", { sprites }, async (i) => (await ask<SpriteMeta[]>("POST", "/sprites/duplicate", { ids: i.sprites })).map(aboutSprite));
   tool("delete_sprites", DESTROYS, "Deletes sprites with their takes and versions. This can't be undone. Only when the person asked for it. Exported files stay.", { sprites }, async (i) => {
     /* an id that is wrong must not stop halfway */
@@ -361,7 +376,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
     const frames = shownFrames(doc, i.frames);
     if (!frames.length) throw new Error(`This has frames 0 to ${doc.frames.length - 1}`);
     const inGame = i.in_the_game ? staged(doc, frames[0]) : undefined;
-    return [picture(contactSheet(doc, frames)), ...(inGame ? [laidPicture(inGame, doc)] : []), say({ ...aboutSprite(full), description: full.brief, ...aboutDoc(doc), shown: frames, findings: checked(doc, full.kind, p) })];
+    return [picture(contactSheet(doc, frames)), ...(inGame ? [laidPicture(inGame, doc)] : []), say({ ...aboutSprite(full), description: full.brief, ...(full.look ? { look: aboutLook(full.look) } : {}), ...aboutDoc(doc), shown: frames, findings: checked(doc, full.kind, p) })];
   });
   tool("read_pixels", READS, "The pixels of a sprite as text, in the language draw_pixels takes.", { sprite, frames: z.array(whole(0, MAX_FRAMES - 1)).max(MOST_SHOWN).optional().describe("Left out, the first 8") }, async (i) => {
     const { doc, project: p } = await spriteOf(i.sprite);
@@ -401,7 +416,7 @@ export const agentTools = (send: Send, version: string): McpServer => {
   }, async (i) => {
     const [fill, edge, under] = await Promise.all([i.fill, i.edge, i.beside].map((id) => (id ? spriteOf(id) : undefined)));
     const doc = makeTerrain({ fill: fill!.doc, edge: edge?.doc, under: under?.doc, grows: i.grows, depth: i.depth, rough: i.rough, outline: i.outline, corners: i.inner_corners, ramps: fill!.project.palette });
-    const made = await ask<SpriteMeta>("POST", "/sprites", { projectId: fill!.full.projectId, name: i.name ?? `${fill!.full.name} blocks`, folder: i.folder ?? fill!.full.folder, kind: "tile", doc: toWire(doc) });
+    const made = await ask<SpriteMeta>("POST", "/sprites", { projectId: fill!.full.projectId, name: i.name ?? `${fill!.full.name} blocks`, folder: i.folder ?? fill!.full.folder, kind: "tile", look: fill!.full.look, doc: toWire(doc) });
     return [laidPicture(layTerrain(doc, SAMPLE_MAP, under?.doc), doc), say(aboutSprite(made))];
   });
   tool("refit_outfit", WRITES, "Puts an outfit on its wearer as that is drawn now, after the wearer was changed or got new animations. New frames get the outfit carried over from the first one.", { sprite }, async (i) => {

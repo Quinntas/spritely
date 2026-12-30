@@ -1,6 +1,7 @@
 /** What travels between server and browser. */
 import type { Finding, SpriteKind } from "./checks.ts";
 import type { DocWire, LoopMode } from "./doc.ts";
+import type { OwnLook } from "./look.ts";
 import type { Effort, ModelInfo, ProviderId } from "./models.ts";
 import type { Ramp } from "./palette.ts";
 import type { Remark } from "./remarks.ts";
@@ -40,6 +41,8 @@ export interface SpriteMeta {
   /** Shown to models as an example of the look. */
   example: boolean;
   brief: string;
+  /** Where it goes its own way instead of the project's. */
+  look?: OwnLook;
   w: number;
   h: number;
   frames: number;

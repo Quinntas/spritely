@@ -124,12 +124,22 @@ The desktop app has another port, usually 4410. **Model → Connected models** s
 
 ## How it works
 
-1. **Look**: describe the style once, and set the palette, the size of a block and the height of people. All of it goes into every request. Reference pictures and approved sprites can go along as examples.
+1. **Look**: describe the style once, and set the palette, the size of a block and the height of people. All of it goes into every request. Reference pictures you add there go along with every drawing, and so do sprites you mark as examples.
 2. **Draw**: one description per line makes one sprite per line. Choose the animations, how many versions of each, and which models draw them.
 3. **Watch**: Sprite Forge says what it is doing and shows what it has delivered; other models show every pixel as they write it. You can open any drawing while it is being made.
 4. **Choose**: a result is a *take*. It never replaces your sprite until you use it. When you turn one down, your remark can become a rule for everything after it.
 5. **Correct**: point at what is wrong (see below), draw on it yourself, ask for a change to chosen frames, or add in-between frames, either computed at once or drawn by a model.
 6. **Export**: one sprite or hundreds, as a zip or straight into a folder of your game.
+
+### When one thing should look different
+
+The game is medieval, and one enemy is an alien. In the window that draws it, set **Look** to **Its own** and describe what is different. Nothing in the project changes.
+
+- **Style**: your words count before the project's. How pixels are set, light, outline and sizes stay those of the game, so it still fits in.
+- **Colours**: the model chooses what fits, or you give it a palette of its own (also from Lospec), or it keeps the project's.
+- **References**: only the pictures you choose for it, not those of the project.
+
+A sprite keeps its look for later changes and animations, and its outfits take it over. Change it with **Sprite → A look of its own**, or for several at once in the library. Marked as an example, it is shown only for others that look the same way.
 
 ## A whole game
 

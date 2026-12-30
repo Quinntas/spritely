@@ -8,7 +8,7 @@ import { guessJoint } from "../../shared/parts.ts";
 import { borderFits, usualBorder } from "../../shared/staging.ts";
 import type { SpriteFull } from "../../shared/types.ts";
 import { get, patch, post } from "../api.ts";
-import { attempt, folders, project, toast } from "../state.ts";
+import { attempt, folders, lookFor, toast } from "../state.ts";
 import { SpriteView } from "../view.tsx";
 import { KIND_LABELS } from "./draw-dialog.tsx";
 import type { EditorState } from "./editor-state.ts";
@@ -163,7 +163,7 @@ export const RecolorDialog = (props: { editor: EditorState; from?: string; onClo
   const colors = createMemo(() => e.doc()?.colors ?? []);
   const [from, setFrom] = createSignal(untrack(() => props.from ?? (colors().includes(ui.back) ? ui.back : colors()[0] ?? "")));
   const [to, setTo] = createSignal(untrack(() => ui.color));
-  const name = (c: string) => (c ? (nameOfColor(project()?.palette ?? [], c) ?? c) : "clear");
+  const name = (c: string) => (c ? (nameOfColor(lookFor(e.id)?.palette ?? [], c) ?? c) : "clear");
   const pots = (label: string, list: readonly string[], value: () => string, change: (c: string) => void) => (
     <div class="field"><span class="field-label">{label}: {name(value())}</span>
       <div class="pots"><For each={list}>{(c) => <button type="button" class={["pot", { on: c === value(), clear: !c }]} style={{ background: c || undefined }} title={name(c)} aria-label={name(c)} aria-pressed={c === value() ? "true" : "false"} onClick={() => change(c)} />}</For></div>
@@ -173,7 +173,7 @@ export const RecolorDialog = (props: { editor: EditorState; from?: string; onClo
     <Dialog title="Replace a colour" onClose={props.onClose} footer={<button type="button" class="primary" disabled={from() === to()} onClick={() => { e.recolor(from(), to()); props.onClose(); }}>Replace in every frame</button>}>
       <div class="stack">
         {pots("This", untrack(colors), from, setFrom)}
-        {pots("becomes", untrack(() => ["", ...new Set([...paletteColors(project()?.palette ?? []), ui.color].filter(Boolean))]), to, setTo)}
+        {pots("becomes", untrack(() => ["", ...new Set([...paletteColors(lookFor(e.id)?.palette ?? []), ui.color].filter(Boolean))]), to, setTo)}
       </div>
     </Dialog>
   );

@@ -6,7 +6,7 @@ import { layTerrain, type Laid, makeTerrain, MASKS, SAMPLE_MAP, TERRAIN } from "
 import type { SpriteMeta } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { go } from "../route.ts";
-import { attempt, docOf, folders, needDoc, project, sprites, state } from "../state.ts";
+import { attempt, docOf, folders, needDoc, lookFor, sprites, state } from "../state.ts";
 import { SpriteView } from "../view.tsx";
 import type { EditorState } from "./editor-state.ts";
 import { Check, Dialog, Field, NumberInput, plural, Segments } from "./parts.tsx";
@@ -49,7 +49,7 @@ export const TerrainDialog = (props: { fill?: string; onClose: () => void }) => 
     const [f, e, u] = [docOf(fill()), chosen(edge()) ? docOf(edge()) : undefined, chosen(under()) ? docOf(under()) : undefined];
     if (!f || (chosen(edge()) && !e) || (chosen(under()) && !u)) return undefined;
     try {
-      const doc = makeTerrain({ ...options(), fill: f, edge: e, under: u, ramps: project()?.palette });
+      const doc = makeTerrain({ ...options(), fill: f, edge: e, under: u, ramps: lookFor(fill())?.palette });
       return { doc, laid: layTerrain(doc, SAMPLE_MAP, u) };
     } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   });
@@ -61,7 +61,7 @@ export const TerrainDialog = (props: { fill?: string; onClose: () => void }) => 
     if (!doc) return;
     setBusy(true);
     void attempt(async () => {
-      const sprite = await post<SpriteMeta>("/sprites", { projectId: state.projectId, name: name().trim() || usual(), folder: folder(), kind: "tile", doc: toWire(doc) });
+      const sprite = await post<SpriteMeta>("/sprites", { projectId: state.projectId, name: name().trim() || usual(), folder: folder(), kind: "tile", look: state.sprites[fill()]?.look, doc: toWire(doc) });
       props.onClose();
       go(`#/s/${sprite.id}`);
     }).then(() => setBusy(false));

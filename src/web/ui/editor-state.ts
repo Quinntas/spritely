@@ -12,7 +12,7 @@ import { runChecks, type Finding } from "../../shared/checks.ts";
 import { paletteColors } from "../../shared/palette.ts";
 import type { Job, SpriteFull, SpriteMeta } from "../../shared/types.ts";
 import { ApiError, get, post, put } from "../api.ts";
-import { attempt, keepDoc, project, setState, state, toast } from "../state.ts";
+import { attempt, keepDoc, lookFor, setState, state, toast } from "../state.ts";
 import { plural } from "./parts.tsx";
 import { cropped, holds, type Selection, spread } from "./selection.ts";
 import { openDock, set, ui } from "./tools.ts";
@@ -90,7 +90,7 @@ export const createEditor = (id: string) => {
       const first = !doc();
       adopt(next);
       if (first) {
-        if (!ui.color) set({ color: next.colors[0] ?? paletteColors(project()?.palette ?? [])[0] ?? "#000000" });
+        if (!ui.color) set({ color: next.colors[0] ?? paletteColors(lookFor(id)?.palette ?? [])[0] ?? "#000000" });
         setLayerRaw(Math.max(0, next.layers.findLastIndex((l) => !l.guide)));
         const { doc: _, ...info } = full;
         if (!state.sprites[id]) setState((s) => { s.sprites[id] = info; });
@@ -176,10 +176,10 @@ export const createEditor = (id: string) => {
   createEffect(() => [meta()?.rev, saving()] as const, ([remote, s]) => { if (remote && rev && remote > rev && s === "saved" && !dirty && !busy) void load(); });
   /* looking for problems waits for a pause in the drawing */
   createEffect(
-    () => { const d = shown(), p = project(); return [d, p && [p.palette, p.lock, p.figure], meta()?.kind] as const; },
+    () => { const d = shown(), p = lookFor(id); return [d, p && [p.palette, p.lock, p.figure], meta()?.kind] as const; },
     ([d]) => {
       const wait = setTimeout(() => untrack(() => {
-        const p = project();
+        const p = lookFor(id);
         setFindings(d && p ? runChecks(d, { kind: meta()?.kind ?? "item", ramps: p.palette, lock: p.lock, figure: p.figure }) : []);
       }), 180);
       return () => clearTimeout(wait);

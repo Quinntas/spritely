@@ -7,10 +7,10 @@ import { CLIP_IDEAS, STATE_IDEAS } from "../../shared/templates.ts";
 import { isTerrain } from "../../shared/terrain.ts";
 import type { Job, Take } from "../../shared/types.ts";
 import { patch, post } from "../api.ts";
-import { moveParts } from "../commands.tsx";
+import { moveParts, ownLook } from "../commands.tsx";
 import { remember } from "../remarks.ts";
 import type { Session } from "../session.ts";
-import { activeJobs, attempt, choices, followLive, jobs, liveOf, project, setChoices, state } from "../state.ts";
+import { activeJobs, attempt, choices, followLive, jobs, liveOf, lookFor, setChoices, state } from "../state.ts";
 import { marking, setMarking } from "../surfaces.ts";
 import { SpriteView, wholeScale } from "../view.tsx";
 import { Check, Dialog, Field, Icon, IconButton, ModelPicker, NumberInput, plural, Segments } from "./parts.tsx";
@@ -55,6 +55,7 @@ export const AskPanel = (props: { session: Session }) => {
       <Field label="What it is">
         <textarea rows={2} placeholder="A worn iron pickaxe with an oak handle" value={e.meta()?.brief ?? ""} onChange={(ev) => void attempt(() => patch("/sprites", { ids: [e.id], patch: { brief: ev.currentTarget.value } }))} />
       </Field>
+      <div class="row"><button type="button" class="link" title="Style, colours and references of this sprite" onClick={() => ownLook([e.id])}>{e.meta()?.look ? "Has a look of its own" : "Looks like the project"}</button></div>
       <Show when={!blank()} fallback={
         <button type="button" class="primary" disabled={!choices().length} onClick={() => void ask.send("draw", { instructions: wish(), ...fit() })}><Icon name="spark" /> Draw it</button>
       }>
@@ -85,7 +86,7 @@ export const AskPanel = (props: { session: Session }) => {
             <Field label="Variants"><NumberInput min={1} max={8} value={ask.variants()} onChange={ask.setVariants} /></Field>
             <Field label="Second looks"><NumberInput min={0} max={4} value={ask.passes()} onChange={ask.setPasses} /></Field>
           </div>
-          <ReferencePicker chosen={ask.references()} onChange={ask.setReferences} />
+          <ReferencePicker chosen={ask.references()} always={e.meta()?.look?.references} onChange={ask.setReferences} />
         </div>
       </details>
       <Show when={!state.credentials.length}><p class="callout">No model is connected yet. <a href="#/models">Connect one</a>.</p></Show>
@@ -236,7 +237,7 @@ export const Compare = (props: { session: Session; onDown: (t: Take) => void }) 
 export const ChecksPanel = (props: { session: Session }) => {
   const { editor: e, ask } = untrack(() => props.session);
   const show = (f: Finding) => { if (f.frames?.length) e.setFrame(f.frames[0]); e.setMarks(f.pixels ?? []); };
-  const fix = (f: Finding) => { const doc = cloneDoc(e.doc()!); applyFix(doc, f, project()?.palette ?? []); e.commit(doc); };
+  const fix = (f: Finding) => { const doc = cloneDoc(e.doc()!); applyFix(doc, f, lookFor(e.id)?.palette ?? []); e.commit(doc); };
   const askAll = () => void ask.send("fix", {
     instructions: `Fix these measured problems and change nothing else:\n${e.findings().map((f) => `- ${f.text}`).join("\n")}`,
     ...(e.findings().every((f) => f.frames?.length) ? { frames: [...new Set(e.findings().flatMap((f) => f.frames!))].sort((a, b) => a - b) } : {}),
