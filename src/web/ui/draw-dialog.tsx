@@ -6,6 +6,7 @@ import { usualBorder } from "../../shared/staging.ts";
 import { LAYERS, layerLines, parseLayers, PLANS, planFrames, usualPlan, usualSize as sizeFor } from "../../shared/templates.ts";
 import { post } from "../api.ts";
 import { attempt, choices, folders, project, setChoices, sprites, state, toast } from "../state.ts";
+import { createLook, LookFields } from "./own-look.tsx";
 import { Check, Dialog, Field, ModelPicker, NumberInput, plural } from "./parts.tsx";
 import { ReferencePicker } from "./references.tsx";
 
@@ -46,6 +47,7 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
   const [passes, setPasses] = createSignal(1);
   const [wish, setWish] = createSignal("");
   const [references, setReferences] = createSignal<string[]>([]);
+  const look = createLook();
   const [busy, setBusy] = createSignal(false);
 
   const things = createMemo(() => parseLines(text()));
@@ -62,7 +64,7 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
   const layered = () => !!LAYERS[kind()];
   const planned = () => !layered() && kind() !== "outfit";
   const plans = () => PLANS.filter((p) => (p.kind === "interface") === (kind() === "interface"));
-  const able = () => !!things().length && (kind() !== "outfit" || !!wearer()) && (!layered() || parseLayers(layers(), kind()).length > 0);
+  const able = () => !!things().length && look.ready() && (kind() !== "outfit" || !!wearer()) && (!layered() || parseLayers(layers(), kind()).length > 0);
 
   const submit = (draw: boolean) => {
     setBusy(true);
@@ -70,8 +72,8 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
       const [w, h] = size();
       await post("/sprites/batch", {
         projectId: state.projectId,
-        items: things().map((t) => ({ ...t, folder: folder(), kind: kind(), w, h, ...(kind() === "outfit" ? { wearer: wearer() } : {}), ...(layered() ? { layers: parseLayers(layers(), kind()) } : {}), ...(kind() === "interface" ? { border: border() } : {}) })),
-        ...(draw ? { draw: { choices: choices(), variants: variants(), params: { instructions: wish(), clips: planned() ? chosenPlan().clips : [], ...(kind() === "outfit" && !each() ? { fit: "program" } : {}), passes: passes(), referenceIds: references() } } } : {}),
+        items: things().map((t) => ({ ...t, folder: folder(), kind: kind(), w, h, ...(kind() === "outfit" ? { wearer: wearer() } : {}), ...(layered() ? { layers: parseLayers(layers(), kind()) } : {}), ...(kind() === "interface" ? { border: border() } : {}), ...(look.own() ? { look: look.look(references()) } : {}) })),
+        ...(draw ? { draw: { choices: choices(), variants: variants(), params: { instructions: wish(), clips: planned() ? chosenPlan().clips : [], ...(kind() === "outfit" && !each() ? { fit: "program" } : {}), passes: passes(), referenceIds: look.own() ? [] : references() } } } : {}),
       });
       if (draw) { toast(`${plural(drawings(), "drawing")} started`); }
       props.onClose();
@@ -101,7 +103,7 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
               <textarea rows={5} value={layers()} onInput={(e) => setLayers(e.currentTarget.value)} />
             </Field>
           </Show>
-          <ReferencePicker chosen={references()} onChange={setReferences} />
+          <ReferencePicker chosen={references()} always={look.own() ? [] : undefined} hint={look.own() ? "Only the chosen ones are shown to the model" : undefined} onChange={setReferences} />
         </div>
         <div class="stack">
           <div class="pair">
@@ -136,6 +138,7 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
             <input list="folders" placeholder="None" value={folder()} onInput={(e) => setFolder(e.currentTarget.value)} />
           </Field>
           <datalist id="folders"><For each={folders()}>{(f) => <option value={f} />}</For></datalist>
+          <LookFields form={look} usual={kind() === "outfit" ? "As its wearer" : undefined} />
           <div class="field"><span class="field-label">Model</span><ModelPicker choices={choices()} onChange={setChoices} /></div>
           <div class="pair">
             <Field label="Variants of each"><NumberInput min={1} max={8} value={variants()} onChange={setVariants} /></Field>

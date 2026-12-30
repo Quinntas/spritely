@@ -149,6 +149,14 @@ test("a configured project draws; its look reaches the model, and so does the nu
   answer = (s) => ({ text: drawAnswer(s) });
   expect(seen[0]).toContain("Foggy harbour at night");
   expect(seen[0]).toContain("No pure black");
+  /* one of them may look different, and the project stays as it is */
+  const strange = await use("create_sprites", { project: "Harbour", items: [{ name: "Visitor", kind: "creature", look: { style: "Alien", palette: "acid: #103010 #40ff80" } }, { name: "Ghost", look: { style: "Pale" } }, { name: "Net" }] });
+  expect(strange.map((s: any) => !!s.looks_different)).toEqual([true, true, false]);
+  const seenLook = async (id: string) => JSON.parse((await raw("view_sprite", { sprite: id })).content.at(-1).text).look;
+  expect(await seenLook(strange[0].id)).toEqual({ style: "Alien", palette: ["acid: #103010 #40ff80"], references: [] });
+  expect((await seenLook(strange[1].id)).palette).toBe("left to the model");
+  expect((await use("update_sprites", { sprites: [strange[0].id], like_the_project: true }))[0].looks_different).toBeUndefined();
+  expect((await use("get_project", { project: "Harbour" })).style).toBe("Foggy harbour at night");
   await expect(use("configure_generation", { parallel: 99 })).rejects.toThrow();
   await expect(use("generate_sprites", { project: "Harbour", items: [{ name: "X" }], models: [{ model: "nothing" }] })).rejects.toThrow('no model "nothing"');
 });

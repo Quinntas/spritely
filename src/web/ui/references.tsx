@@ -40,8 +40,9 @@ export const FileButton = (props: { label: string; accept?: string; onFiles: (fi
   </label>
 );
 
-export const ReferencePicker = (props: { chosen: readonly string[]; onChange: (ids: string[]) => void }) => {
+export const ReferencePicker = (props: { chosen: readonly string[]; /** Shown in any case; left out, those the project always shows. */ always?: readonly string[]; hint?: string; onChange: (ids: string[]) => void }) => {
   const [busy, setBusy] = createSignal(false);
+  const always = (r: Reference) => (props.always ? props.always.includes(r.id) : r.always);
   const add = async (files: Iterable<File>) => {
     setBusy(true);
     const made = await addReferences(files);
@@ -55,8 +56,8 @@ export const ReferencePicker = (props: { chosen: readonly string[]; onChange: (i
         <For each={state.references}>
           {(r) => (
             <button
-              type="button" class={["ref", { on: r.always || props.chosen.includes(r.id) }]} aria-pressed={r.always || props.chosen.includes(r.id) ? "true" : "false"} disabled={r.always}
-              title={r.always ? `${r.name}: always shown` : r.name}
+              type="button" class={["ref", { on: always(r) || props.chosen.includes(r.id) }]} aria-pressed={always(r) || props.chosen.includes(r.id) ? "true" : "false"} disabled={always(r)}
+              title={always(r) ? `${r.name}: always shown` : r.name}
               onClick={() => props.onChange(props.chosen.includes(r.id) ? props.chosen.filter((x) => x !== r.id) : [...props.chosen, r.id])}
             >
               <img src={`/api/references/${r.id}/png`} alt={r.name} loading="lazy" />
@@ -65,6 +66,7 @@ export const ReferencePicker = (props: { chosen: readonly string[]; onChange: (i
         </For>
         <FileButton label={busy() ? "Adding…" : "Add picture"} onFiles={(f) => void add(f)} />
       </div>
+      <Show when={props.hint}><span class="hint">{props.hint}</span></Show>
     </div>
   );
 };

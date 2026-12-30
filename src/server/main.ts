@@ -4,6 +4,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { version } from "../../package.json";
 import type { SpriteKind } from "../shared/checks.ts";
 import { type DocWire, fromWire, MAX_SIDE, newDoc, type SpriteDoc, uid } from "../shared/doc.ts";
+import { lookOf, type OwnLook } from "../shared/look.ts";
 import { MAX_PARALLEL, PROVIDERS, type ProviderId } from "../shared/models.ts";
 import { outfitFor } from "../shared/outfit.ts";
 import { destinationOf, fullPath } from "../shared/places.ts";
@@ -55,6 +56,18 @@ const ramps = (v: unknown): Ramp[] => {
     colors: (Array.isArray(r?.colors) ? r.colors : []).flatMap((c: unknown) => normalizeHex(String(c)) ?? []),
     ...(r?.use ? { use: str(r.use, 120) } : {}),
   })).filter((r) => r.colors.length);
+};
+/** What one sprite has instead of the project; nothing when that is empty. */
+const ownLook = (v: any, projectId: string): OwnLook | undefined => {
+  if (!v || typeof v !== "object") return undefined;
+  const style = str(v.style).trim();
+  const known = new Set(store.listReferences(projectId).map((r) => r.id));
+  if (Array.isArray(v.references) && v.references.some((r: unknown) => !known.has(r as string))) throw new Bad("A reference picture does not exist any more");
+  const look: OwnLook = {
+    ...(style ? { style } : {}), ...(v.palette ? { palette: ramps(v.palette) } : {}),
+    ...(Array.isArray(v.references) ? { references: [...new Set<string>(v.references)].slice(0, 6) } : {}),
+  };
+  return Object.keys(look).length ? look : undefined;
 };
 const announce = (id: string) => { const sprite = store.getMeta(id); publish({ type: "sprite", sprite }); return sprite; };
 
@@ -166,6 +179,8 @@ interface BatchBody {
     layers?: LayerPlan[];
     /** Interface: pixels at each side that stay when it is stretched; 0 when it isn't. */
     border?: number;
+    /** Where it goes its own way; left out, an outfit looks like whoever wears it. */
+    look?: OwnLook;
   }[];
   draw?: { choices: ModelChoice[]; variants: number; params: JobParams };
 }
@@ -208,10 +223,11 @@ on("POST /sprites/batch", ({ body }: { body: BatchBody } & any) => {
   const project = store.getProject(input.projectId);
   /* one that can't be made must not leave the others behind */
   const docs = input.items.map((item) => emptyDoc(project.id, item, kind(item.kind)));
+  const looks = input.items.map((item) => ownLook(item.look, project.id) ?? (kind(item.kind) === "outfit" && item.look === undefined ? store.getMeta(str(item.wearer)).look : undefined));
   const made = input.items.map((item, i) => {
     const k = kind(item.kind);
     const doc = docs[i];
-    return store.createSprite({ projectId: project.id, name: str(item.name, 80).trim() || "Untitled", folder: str(item.folder, 120), kind: k, brief: str(item.brief), doc });
+    return store.createSprite({ projectId: project.id, name: str(item.name, 80).trim() || "Untitled", folder: str(item.folder, 120), kind: k, brief: str(item.brief), look: looks[i], doc });
   });
   for (const sprite of made) publish({ type: "sprite", sprite });
   if (input.draw) queue(made.map((s) => s.id), input.draw);
@@ -236,7 +252,7 @@ const queue = (spriteIds: string[], draw: { choices: ModelChoice[]; variants: nu
 
 on("POST /sprites", ({ body }) => {
   const made = store.createSprite({
-    projectId: store.getProject(str(body.projectId)).id, name: str(body.name, 80).trim() || "Untitled", folder: str(body.folder, 120), kind: kind(body.kind), brief: str(body.brief), doc: fromWire(body.doc as DocWire),
+    projectId: store.getProject(str(body.projectId)).id, name: str(body.name, 80).trim() || "Untitled", folder: str(body.folder, 120), kind: kind(body.kind), brief: str(body.brief), look: ownLook(body.look, str(body.projectId)), doc: fromWire(body.doc as DocWire),
   });
   return announce(made.id);
 });
@@ -250,8 +266,9 @@ on("PATCH /sprites", ({ body }) => {
       ...(p.status !== undefined ? { status: p.status === "approved" ? "approved" : "draft" } : {}),
       ...(p.example !== undefined ? { example: !!p.example } : {}),
       ...(p.brief !== undefined ? { brief: str(p.brief) } : {}),
+      ...(p.look !== undefined ? { look: ownLook(p.look, store.getMeta(id).projectId) } : {}),
     });
-    if (p.kind !== undefined) store.recheck(store.getProject(store.getMeta(id).projectId), id);
+    if (p.kind !== undefined || p.look !== undefined) store.recheck(store.getProject(store.getMeta(id).projectId), id);
     return announce(id);
   });
 });
@@ -261,7 +278,7 @@ on("POST /sprites/delete", ({ body }) => {
 });
 on("POST /sprites/duplicate", ({ body }) => ids(body).map((id) => {
   const s = store.getSprite(id);
-  return announce(store.createSprite({ projectId: s.projectId, name: `${s.name} copy`, folder: s.folder, kind: s.kind, brief: s.brief, doc: fromWire(s.doc) }).id);
+  return announce(store.createSprite({ projectId: s.projectId, name: `${s.name} copy`, folder: s.folder, kind: s.kind, brief: s.brief, look: s.look, doc: fromWire(s.doc) }).id);
 }));
 on("PUT /sprites/:id/doc", ({ params: [id], body }) => {
   const doc = fromWire(body.doc);
@@ -443,9 +460,9 @@ on("POST /export", async ({ body }) => {
   const project = store.getProject(str(body.projectId));
   const o = { ...DEFAULT_EXPORT, ...body.options } as ExportOptions;
   const options: ExportOptions = { ...o, scale: int(o.scale, 1, 16, 1), gap: int(o.gap, 0, 16, 0), layout: ["clips", "strip", "grid"].includes(o.layout) ? o.layout : "clips" };
-  const entries = ids(body).map((id) => { const s = store.getSprite(id); return { name: s.name, folder: s.folder, doc: fromWire(s.doc) }; });
+  const entries = ids(body).map((id) => { const s = store.getSprite(id); return { name: s.name, folder: s.folder, doc: fromWire(s.doc), ramps: lookOf(project, s.look).palette }; });
   const nothing = () => new Bad("Choose at least one kind of file");
-  const build = (list: typeof entries) => buildExport(list, options, project.palette, fileName(`${project.name}-atlas`));
+  const build = (list: typeof entries) => buildExport(list, options, fileName(`${project.name}-atlas`));
   if (body.to === "folder") {
     const placed = body.dir === undefined ? project : await settle({ ...project, exportDir: str(body.dir, 500).trim() }, project);
     /* sprites that go to the same place are written together, so that names are told apart */

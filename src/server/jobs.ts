@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyFix, type Finding, runChecks } from "../shared/checks.ts";
 import { blankFrame, cloneDoc, cloneFrame, compactColors, type DocWire, fromWire, isBlank, newDoc, shiftClips, type SpriteDoc, toWire, uid } from "../shared/doc.ts";
+import { sameLook } from "../shared/look.ts";
 import { modelLabel, signature } from "../shared/models.ts";
 import { carryOutfit, isOutfit } from "../shared/outfit.ts";
 import { withJoints } from "../shared/parts.ts";
@@ -357,7 +358,7 @@ const carriedOn = (job: Job, work: Work, step: Step): Work => {
 const MOTION = ["pop", "tear", "reach", "loose", "baseline"];
 /** What was measured in frames of a job, that a repair or another look could change. */
 const measured = (job: Job, doc: SpriteDoc, frames: ReadonlySet<number>): Finding[] =>
-  runChecks(doc, store.contextFor(store.getMeta(job.spriteId).kind, store.getProject(job.projectId))).flatMap((f) => {
+  runChecks(doc, store.contextFor(store.getMeta(job.spriteId).kind, store.projectFor(store.getMeta(job.spriteId)))).flatMap((f) => {
     const mine = f.frames?.filter((i) => frames.has(i));
     return f.frames ? (mine!.length ? [{ ...f, frames: mine! }] : []) : [f];
   });
@@ -378,7 +379,7 @@ const tidied = (job: Job, given: SpriteDoc, frames: readonly number[]): { doc: S
   const done: string[] = [];
   /* what a person asked for in a finished drawing is not for a program to undo */
   if (job.kind === "edit" || job.kind === "fix") return { doc, done };
-  const ramps = store.getProject(job.projectId).palette;
+  const ramps = store.projectFor(store.getMeta(job.spriteId)).palette;
   for (const fix of ["snap", "strays", "baseline"] as const) for (const f of measured(job, doc, new Set(frames)).filter((x) => x.fix === fix)) {
     applyFix(doc, f, ramps);
     if (!done.includes(REPAIRS[fix]!)) done.push(REPAIRS[fix]!);
@@ -387,8 +388,8 @@ const tidied = (job: Job, given: SpriteDoc, frames: readonly number[]): { doc: S
 };
 
 const finish = (job: Job, work: Work): void => {
-  const project = store.getProject(job.projectId);
   const meta = store.getMeta(job.spriteId);
+  const project = store.projectFor(meta);
   const drawn = [...new Set(work.steps.filter((s) => s.mode !== "review").flatMap((s) => s.editable))];
   const last = tidied(job, fromWire(work.doc), drawn);
   let { doc } = last;
@@ -413,22 +414,27 @@ const finish = (job: Job, work: Work): void => {
 };
 
 const taskFor = (job: Job, doc: SpriteDoc, step: Step): Task => {
-  const project = store.getProject(job.projectId);
   const meta = store.getMeta(job.spriteId);
+  const project = store.projectFor(meta);
   const descriptions = new Map((job.params.clips ?? []).map((c) => [c.name, c] as const));
   const planned = doc.clips.map((c): PlanClip & { at: number } => {
     const known = descriptions.get(c.name);
     const length = c.to - c.from + 1;
     return { name: c.name, loop: c.loop, ms: doc.frames[c.from].ms, at: c.from, frames: known?.frames.length === length ? known.frames : range(1, length).map((n) => `${n} of ${length}`) };
   });
-  const examples = store.listSprites(job.projectId)
-    .filter((s) => s.example && s.id !== job.spriteId)
+  /* something that looks different is no example for the rest; it follows its own kind, and without any the game's finish */
+  const shown = store.listSprites(job.projectId).filter((s) => s.example && s.id !== job.spriteId);
+  const alike = shown.filter((s) => sameLook(s.look, meta.look));
+  const examples = (alike.length ? alike : meta.look ? shown.filter((s) => !s.look) : [])
     .sort((a, b) => Number(b.kind === meta.kind) - Number(a.kind === meta.kind))
     .slice(0, 3)
     .map((s) => ({ name: s.name, doc: store.getDoc(s.id) }));
   const wanted = new Set(job.params.referenceIds ?? []);
-  const pictures = store.listReferences(job.projectId).filter((r) => r.always || wanted.has(r.id)).slice(0, 6)
-    .map((r) => ({ name: r.name, note: r.note, png: store.referencePng(r.id) }));
+  const own = meta.look?.references;
+  /* only six go along; those somebody chose for this come first */
+  const pictures = store.listReferences(job.projectId).filter((r) => wanted.has(r.id) || (own ? own.includes(r.id) : r.always))
+    .sort((a, b) => Number(wanted.has(b.id)) - Number(wanted.has(a.id))).slice(0, 6)
+    .map((r) => ({ name: r.name, note: r.note, png: store.referencePng(r.id), ...(own?.includes(r.id) ? { own: true } : {}) }));
   return {
     project, name: meta.name, kind: meta.kind, brief: meta.brief, instructions: job.params.instructions, doc, editable: step.editable, mode: step.mode,
     context: step.context, plan: planned, examples, pictures, ...(step.layer === undefined ? {} : { layer: step.layer }), ...(step.parts ? { parts: step.parts } : {}),
@@ -438,7 +444,7 @@ const taskFor = (job: Job, doc: SpriteDoc, step: Step): Task => {
 };
 
 const perform = async (job: Job, work: Work, step: Step, signal: AbortSignal): Promise<{ doc: SpriteDoc; notes: string[] }> => {
-  const project = store.getProject(job.projectId);
+  const project = store.projectFor(store.getMeta(job.spriteId));
   const { credentialId, model, effort } = job.choice;
   const base = fromWire(work.doc);
   const sight = `${credentialId}/${model}`;

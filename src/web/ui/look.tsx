@@ -80,10 +80,10 @@ const References = () => {
   });
   return (
     <section class={["stack drop", { over: over() }]}
-      onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); void addReferences(e.dataTransfer?.files ?? []); }}
-      onPaste={(e) => void addReferences(e.clipboardData?.files ?? [])}>
-      <div class="row wrap"><h2>References</h2><span class="spacer" /><FileButton label="Add pictures" onFiles={(f) => void addReferences(f)} /></div>
-      <p class="muted">Pictures a model looks at while drawing. Sprites you mark as examples in the library are shown to it too.</p>
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); void addReferences(e.dataTransfer?.files ?? [], true); }}
+      onPaste={(e) => void addReferences(e.clipboardData?.files ?? [], true)}>
+      <div class="row wrap"><h2>References</h2><span class="spacer" /><FileButton label="Add pictures" onFiles={(f) => void addReferences(f, true)} /></div>
+      <p class="muted">The model looks at these for every drawing, at most six. Without “Always show”, a picture waits until you choose it for one. Sprites you mark as examples in the library are shown to it too.</p>
       <ul class="reference-list">
         <For each={state.references} keyed={(r) => r.id}>
           {(r) => (
@@ -110,7 +110,7 @@ export const Look = () => {
       {(p) => (
         <main class="page narrow look">
           <div class="toolbar"><h1>Look</h1></div>
-          <p class="muted">Every drawing request carries this, so everything comes out as one game.</p>
+          <p class="muted">Every drawing request carries this, so everything comes out as one game. A sprite that should look different, such as an alien in a medieval game, gets a look of its own when you draw it.</p>
           <section class="stack">
             <Field label="Style"><textarea class="fit tall" value={p().style} onChange={(e) => void save({ style: e.currentTarget.value })} /></Field>
             <div class="field">

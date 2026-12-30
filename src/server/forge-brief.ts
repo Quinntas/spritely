@@ -76,7 +76,7 @@ export const layOut = (dir: string, task: Task, guide: string): string => {
   });
   task.pictures.forEach((p, i) => {
     put(`input/reference-${i + 1}.png`, p.png);
-    out.push(`# Reference "${p.name}": input/reference-${i + 1}.png${p.note ? `. ${p.note}` : ""}. Learn from it; make it in this game's look and size.`);
+    out.push(`# Reference "${p.name}": input/reference-${i + 1}.png${p.note ? `. ${p.note}` : ""}. ${p.own ? "This sprite should look like it; make it in the pixels and sizes of this game." : "Learn from it; make it in this game's look and size."}`);
   });
   out.push(taskText(task, false));
 

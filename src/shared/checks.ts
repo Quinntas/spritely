@@ -137,7 +137,7 @@ export const runChecks = (whole: SpriteDoc, context: CheckContext): Finding[] =>
   if (context.lock && ramps.length) {
     const off = colors.filter((c) => !nameOfColor(ramps, c));
     if (off.length)
-      out.push({ code: "palette", severity: "error", text: `${off.length} colour${off.length > 1 ? "s are" : " is"} not in the project palette.`, fix: "snap" });
+      out.push({ code: "palette", severity: "error", text: `${off.length} colour${off.length > 1 ? "s are" : " is"} not in the palette.`, fix: "snap" });
   }
   if (!["effect", "outfit", "background", "interface"].includes(context.kind) && colors.length) {
     const light = colors.map((c) => labOf(c)[0]);

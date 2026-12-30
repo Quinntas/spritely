@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { fromWire } from "../src/shared/doc.ts";
 import type { Job, Project, SpriteMeta, Take } from "../src/shared/types.ts";
+import { encodePng } from "../src/server/png.ts";
 import { drawAnswer, mockModel, type Reply, type Seen } from "./mock-model.ts";
 
 const data = mkdtempSync(join(tmpdir(), "spritely-"));
@@ -329,4 +330,53 @@ test("loose pixels and feet off the ground are put right before anybody sees the
   expect(take.findings.map((f) => f.code)).not.toContain("baseline");
   expect(looks).toBe(2);
   expect(model.requests.at(-1)!.text).toMatch(/Correct what is wrong in frames? /);
+});
+test("one sprite may look different: its own words, colours and pictures, and nobody else sees them", async () => {
+  const png = Buffer.from(encodePng({ w: 2, h: 2, rgba: new Uint8Array(16).fill(255) })).toString("base64");
+  const [castle, hive] = [await api("POST", "/references", { projectId: project, name: "Castle", always: true, png }), await api("POST", "/references", { projectId: project, name: "Hive", png })];
+  const asked = async (item: object, params: object = {}) => {
+    model.requests.length = 0;
+    const [sprite] = await api<SpriteMeta[]>("POST", "/sprites/batch", { projectId: project, items: [{ name: "Look", kind: "creature", w: 24, h: 32, ...item }], draw: { choices: [choice()], variants: 1, params: { instructions: "", passes: 0, clips: [], ...params } } });
+    const { jobs } = await api("GET", `/projects/${project}`);
+    expect((await until(jobs.find((j: Job) => j.spriteId === sprite.id).id, "done", "failed")).error).toBeUndefined();
+    return { sprite: (await api("GET", `/sprites/${sprite.id}`)) as SpriteMeta, text: model.requests[0].text };
+  };
+  const all: Project = (await api("GET", `/projects/${project}`)).project;
+  answer = () => ({ text: "@key a #12f07a\n@key b #0a3018\n@frame 0\n@rect 6 8 10 20 a\n@rect 8 12 4 9 b\n@done\n" });
+
+  /* free colours: nothing is moved to the palette, and that is no fault */
+  const alien = await asked({ look: { style: "Alien, glowing chitin", palette: [], references: [hive.id] } });
+  expect(alien.text).toContain("# This sprite looks different\nAlien, glowing chitin");
+  expect(alien.text).toContain(all.style);
+  expect(alien.text).toContain("No palette is given");
+  expect(alien.text).not.toContain("# Palette");
+  expect([alien.text.includes('Reference "Hive"'), alien.text.includes('Reference "Castle"')]).toEqual([true, false]);
+  const { doc } = await api("GET", `/sprites/${alien.sprite.id}`);
+  expect(doc.colors).toEqual(expect.arrayContaining(["#12f07a", "#0a3018"]));
+  expect((await api("GET", `/sprites/${alien.sprite.id}/takes`))[0].findings.map((f: any) => f.code)).not.toContain("palette");
+
+  /* its own palette is kept as strictly as the project's */
+  const slime = await asked({ look: { palette: [{ name: "slime", colors: ["#103010", "#20f080"] }] } });
+  expect(slime.text).toContain("slime0-slime1: #103010 #20f080");
+  expect(slime.text).toContain('Reference "Castle"');
+  expect((await api("GET", `/sprites/${slime.sprite.id}`)).doc.colors.toSorted()).toEqual(["#103010", "#20f080"]);
+
+  /* the others follow the project, and an example that looks different is not shown to them */
+  await api("PATCH", "/sprites", { ids: [alien.sprite.id], patch: { example: true } });
+  const guard = await asked({});
+  expect(guard.text).toContain("# Palette (only these colours exist)");
+  expect([guard.text.includes("looks different"), guard.text.includes('Approved sprite "Look"'), guard.text.includes('Reference "Castle"')]).toEqual([false, false, true]);
+  const second = await asked({ look: { style: "Alien, glowing chitin", palette: [], references: [] } });
+  expect([second.text.includes('Approved sprite "Look"'), second.text.includes("# Reference")]).toEqual([true, false]);
+  expect((await api("GET", `/projects/${project}`)).project).toEqual(all);
+
+  /* clothes look like who wears them, a copy like its original; giving it up measures again */
+  const [suit] = await api<SpriteMeta[]>("POST", "/sprites/batch", { projectId: project, items: [{ name: "Suit", kind: "outfit", wearer: alien.sprite.id }] });
+  const [copy] = await api<SpriteMeta[]>("POST", "/sprites/duplicate", { ids: [alien.sprite.id] });
+  expect([suit.look, copy.look]).toEqual([alien.sprite.look, alien.sprite.look]);
+  const [plain] = await api<SpriteMeta[]>("PATCH", "/sprites", { ids: [copy.id], patch: { look: null } });
+  expect([plain.look, plain.findings > copy.findings]).toEqual([undefined, true]);
+  await expect(api("PATCH", "/sprites", { ids: [copy.id], patch: { look: { references: ["gone"] } } })).rejects.toThrow("does not exist any more");
+  answer = (seen) => ({ text: drawAnswer(seen) });
+  for (const r of [castle, hive]) await api("DELETE", `/references/${r.id}`);
 });

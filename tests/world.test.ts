@@ -84,7 +84,7 @@ test("a second material fills what is beside, and other pictures of the tile var
 test("which block is for which neighbours survives saving, copying and the export", async () => {
   const doc = fromWire(JSON.parse(JSON.stringify(toWire(makeTerrain({ ...TERRAIN, fill: tile(EARTH), edge: tile(GRASS) })))));
   expect(cloneDoc(doc).frames.map((f) => f.mask)).toEqual(doc.frames.map((f) => f.mask));
-  const files = buildExport([{ name: "Earth", folder: "", doc }], { ...DEFAULT_EXPORT, scale: 2 }, []);
+  const files = buildExport([{ name: "Earth", folder: "", doc }], { ...DEFAULT_EXPORT, scale: 2 });
   const data = JSON.parse(new TextDecoder().decode(files["earth.json"]));
   const { frames, tile: size, sides } = data.meta.terrains.earth;
   expect([size, frames.length, sides.n + sides.e + sides.s + sides.w]).toEqual([{ w: 32, h: 32 }, 256, 85]);
@@ -136,7 +136,7 @@ test("an outfit follows its body to every frame and is exported without it", () 
   box(left, 2, 1, 0, 24, 6, 6, "#c0c8d0");
   expect(runChecks(left, { kind: "outfit" }).find((f) => f.code === "loose")?.frames).toEqual([2]);
 
-  const files = buildExport([{ name: "Helmet", folder: "", doc: worn }], { ...DEFAULT_EXPORT, layers: true }, []);
+  const files = buildExport([{ name: "Helmet", folder: "", doc: worn }], { ...DEFAULT_EXPORT, layers: true });
   expect(Object.keys(files).sort()).toEqual(["helmet.json", "helmet.png"]);
   const sheet = decodePng(files["helmet.png"]);
   expect(sheet.rgba[(15 * sheet.w + 10) * 4 + 3]).toBe(0);
@@ -208,7 +208,7 @@ test("parts turn around their joints and take along what hangs on them", () => {
     expect(addPoses(next, { name: m.id, loop: m.loop, ms: m.ms, poses: motionPoses(doc, m.id, 2, "arm") }).frames.length).toBe(next.frames.length);
   }
   expect(() => addPoses(doc, { name: "x", loop: "once", ms: 80, poses: [{ tail: { angle: 3 } }] })).toThrow('no part "tail"');
-  const files = buildExport([{ name: "Golem", folder: "bosses", doc }], { ...DEFAULT_EXPORT, scale: 2 }, []);
+  const files = buildExport([{ name: "Golem", folder: "bosses", doc }], { ...DEFAULT_EXPORT, scale: 2 });
   expect(Object.keys(files).sort()).toEqual(["bosses/golem.0-body.png", "bosses/golem.1-arm.png", "bosses/golem.2-claw.png", "bosses/golem.json", "bosses/golem.png"]);
   expect(JSON.parse(new TextDecoder().decode(files["bosses/golem.json"])).meta.layers[2]).toEqual({ name: "claw", image: "golem.2-claw.png", joint: { x: 104, y: 58 }, on: "arm" });
 });
@@ -222,7 +222,7 @@ test("layers of a background pass at their own speed and are checked one by one"
   const at = (x: number, X: number, Y: number) => { const v = scrolled(doc, 0, x); return doc.colors[v.px[Y * v.w + X] - 1]; };
   expect([at(0, 4, 12), at(0, 3, 12), at(8, 0, 12), at(8, 6, 12), at(16, 28, 13), at(64, 4, 12), at(-8, 8, 12)]).toEqual(["#305030", "#80b0e0", "#305030", "#80b0e0", "#305030", "#305030", "#305030"]);
   expect(runChecks(doc, { kind: "background" })).toEqual([]);
-  const files = buildExport([{ name: "Hills", folder: "", doc }], DEFAULT_EXPORT, []);
+  const files = buildExport([{ name: "Hills", folder: "", doc }], DEFAULT_EXPORT);
   expect(JSON.parse(new TextDecoder().decode(files["hills.json"])).meta.layers).toEqual([{ name: "sky", image: "hills.0-sky.png", scroll: 0 }, { name: "hills", image: "hills.1-hills.png", scroll: 0.5 }]);
   const bad = cloneDoc(doc);
   bad.frames[0].cels[0][5] = 0; bad.frames[0].cels[1].fill(1);
@@ -248,7 +248,7 @@ test("a panel keeps its corners at any size", () => {
   expect(stretched(doc, 0, 12, 12).px).toEqual(px);
   expect(big.px[11 * 40 + 20]).toBe(px[5 * 12 + 5]);
   expect(runChecks(doc, { kind: "interface" })).toEqual([]);
-  const data = JSON.parse(new TextDecoder().decode(buildExport([{ name: "Panel", folder: "", doc }], DEFAULT_EXPORT, [])["panel.json"]));
+  const data = JSON.parse(new TextDecoder().decode(buildExport([{ name: "Panel", folder: "", doc }], DEFAULT_EXPORT)["panel.json"]));
   expect(data.meta.slices[0].keys[0]).toEqual({ frame: 0, bounds: { x: 0, y: 0, w: 12, h: 12 }, center: { x: 4, y: 4, w: 4, h: 4 } });
   /* a mark on one side of the middle would show at every repeat */
   const marked = cloneDoc(doc);

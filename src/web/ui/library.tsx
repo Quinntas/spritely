@@ -4,7 +4,7 @@ import { isBlank } from "../../shared/doc.ts";
 import { destinationOf, joinPath } from "../../shared/places.ts";
 import type { Job, SpriteMeta } from "../../shared/types.ts";
 import { patch, post } from "../api.ts";
-import { dialog as windowOpen, drawKind, exportPath, newBlocks, exportSprites, askFor, importFiles, newSprites, show } from "../commands.tsx";
+import { dialog as windowOpen, drawKind, exportPath, newBlocks, exportSprites, askFor, importFiles, newSprites, ownLook, show } from "../commands.tsx";
 import { go } from "../route.ts";
 import { activeJobs, attempt, docOf, folders, followLive, jobs, liveOf, needDoc, project, sprites, state, toast } from "../state.ts";
 import { marking, setMarking } from "../surfaces.ts";
@@ -219,7 +219,7 @@ export const Library = () => {
       ...(list.length === 1 && list[0].kind === "tile" ? [{ label: "Blocks with edges and corners…", run: () => newBlocks(list[0].id) }] : []),
       ...(list.length === 1 && ["character", "creature", "boss"].includes(list[0].kind) ? [{ label: "Draw an outfit…", run: () => drawKind("outfit", list[0].id) }] : []),
       { label: "Ask a model…", run: () => askFor(all) }, { label: "Export…", run: () => exportSprites(all) }, "-",
-      { label: "Approved", on: good, run: () => change(all, { status: good ? "draft" : "approved" }) }, { label: "Example for models", on: example, run: () => change(all, { example: !example }) }, "-",
+      { label: "Approved", on: good, run: () => change(all, { status: good ? "draft" : "approved" }) }, { label: "Example for models", on: example, run: () => change(all, { example: !example }) }, { label: "A look of its own…", on: list.every((x) => x.look), run: () => ownLook(all) }, "-",
       { label: "Move to folder…", run: () => moveTo(all) }, { label: "Duplicate", run: () => duplicate(all) }, { label: "Delete…", run: () => askDelete(list) },
     ]);
   };

@@ -16,6 +16,7 @@ import { AskDialog } from "./ui/ask-dialog.tsx";
 import { BetweenDialog, ClipDialog, Details, DurationDialog, HelpDialog, LayerDialog, RecolorDialog, Versions } from "./ui/dialogs.tsx";
 import { ExportPathDialog, ProjectDialog } from "./ui/project.tsx";
 import { DrawDialog } from "./ui/draw-dialog.tsx";
+import { LookDialog } from "./ui/own-look.tsx";
 import { ExportDialog } from "./ui/export-dialog.tsx";
 import { ImportDialog } from "./ui/import-dialog.tsx";
 import { stage } from "./ui/canvas.tsx";
@@ -40,6 +41,7 @@ export const newSprites = () => show((close) => <DrawDialog onClose={close} />);
 /** The same window, set for one kind; `wearer` is who gets an outfit. */
 export const drawKind = (kind: SpriteKind, wearer?: string) => show((close) => <DrawDialog kind={kind} wearer={wearer} onClose={close} />);
 export const newBlocks = (fill?: string) => show((close) => <TerrainDialog fill={fill} onClose={close} />);
+export const ownLook = (ids: string[]) => show((close) => <LookDialog ids={ids} onClose={close} />);
 export const moveParts = (s: Session) => show((close) => <MotionDialog editor={s.editor} onClose={close} />);
 export const newProject = () => show((close) => <ProjectDialog onClose={close} onMade={async (p: Project) => { await openProject(p.id); go("#/look"); }} />);
 export const exportSprites = (ids: string[]) => show((close) => <ExportDialog ids={ids} onClose={close} />);
@@ -163,6 +165,7 @@ export const menus = (): Menu[] => {
       { label: "Name, size, ground line…", keys: "Ctrl+P", run: () => detailsDialog(s!), off: !draws },
       { label: "Approved", on: meta?.status === "approved", run: () => change(meta!.id, { status: meta!.status === "approved" ? "draft" : "approved" }), off: !meta },
       { label: "Example for models", on: !!meta?.example, run: () => change(meta!.id, { example: !meta!.example }), off: !meta },
+      { label: "A look of its own…", on: !!meta?.look, run: () => ownLook([meta!.id]), off: !meta },
       "-",
       { label: "Draw an outfit for this one…", run: () => drawKind("outfit", meta!.id), off: !meta || !["character", "creature", "boss"].includes(meta.kind) || !ready || isOutfit(e!.doc()!) },
       { label: "Fetch the body again", run: () => void e!.refit(), off: !draws || !isOutfit(e!.doc()!) },

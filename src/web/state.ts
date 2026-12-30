@@ -4,6 +4,7 @@ import { type DocWire, fromWire, type SpriteDoc } from "../shared/doc.ts";
 import type { ModelInfo } from "../shared/models.ts";
 import { modelLabel, PROVIDER_MODELS } from "../shared/models.ts";
 import { Painter } from "../shared/script.ts";
+import { type Looked, lookOf } from "../shared/look.ts";
 import type { Credential, Job, LiveState, ModelChoice, Project, Reference, ServerEvent, SpriteMeta } from "../shared/types.ts";
 import { ApiError, get, post } from "./api.ts";
 
@@ -172,6 +173,9 @@ const touch = (id: string) => {
   dirty.add(id);
 };
 
+/** The look one sprite is drawn in: the project's, or its own over that. */
+export const lookFor = (sprite?: string): Looked | undefined => { const p = project(); return p && lookOf(p, sprite ? state.sprites[sprite]?.look : undefined); };
+
 const liveLoad = async (id: string): Promise<void> => {
   const live = lives.get(id);
   if (!live || live.loading) return;
@@ -180,7 +184,7 @@ const liveLoad = async (id: string): Promise<void> => {
   const found = await get<LiveState | null>(`/jobs/${id}/live`).catch(() => null);
   live.loading = false;
   if (!found || lives.get(id) !== live) return;
-  const p = project();
+  const p = lookFor(state.jobs[id]?.spriteId);
   live.painter = new Painter(fromWire(found.base), { ramps: p?.palette ?? [], lock: p?.lock, grow: found.grow, ...(found.editable ? { editable: new Set(found.editable) } : {}) });
   live.painter.feed(found.text);
   live.length = found.text.length;

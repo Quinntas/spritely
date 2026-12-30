@@ -9,7 +9,7 @@ import { areaOf, type Part, partAt } from "../../shared/remarks.ts";
 import { show } from "../commands.tsx";
 import { type Note, notes, remember, type Scope, sendNotes, setNotes } from "../remarks.ts";
 import { here } from "../session.ts";
-import { choices, project, setChoices, state, nameOfModel } from "../state.ts";
+import { choices, lookFor, setChoices, state, nameOfModel } from "../state.ts";
 import { marking, setMarking, type Surface, surfaces } from "../surfaces.ts";
 import { Check, Dialog, Icon, IconButton, ModelPicker, plural, Segments } from "./parts.tsx";
 import { popup } from "./popup.tsx";
@@ -235,7 +235,7 @@ export const Marking = () => {
     const [ax, ay] = s.toArt(x, y).map(Math.floor);
     const frame = s.frame();
     if (over?.surface === s && over.frame === frame && over.part?.spans.some(([r, a, b]) => r === ay && ax >= a && ax <= b)) return;
-    over = { surface: s, frame, part: partAt(s.doc()!, frame, ax, ay, project()?.palette ?? []) };
+    over = { surface: s, frame, part: partAt(s.doc()!, frame, ax, ay, lookFor(s.of()?.sprite)?.palette ?? []) };
   };
   const noteFor = (s: Surface, more: Partial<Note>): Note => ({ id: crypto.randomUUID().slice(0, 8), text: "", at: s.frame(), strokes: [], spans: [], scope: "all", ...s.of()!, ...more });
   const begin = (list: Note[], at: Draft["at"]) => { over = undefined; setDraft({ notes: list, at }); flush(); };
@@ -271,7 +271,7 @@ export const Marking = () => {
       void finish();
       if (!from) return;
       const [x, y] = from.toArt(...drawn[0]).map(Math.floor);
-      const part = partAt(from.doc()!, from.frame(), x, y, project()?.palette ?? []);
+      const part = partAt(from.doc()!, from.frame(), x, y, lookFor(from.of()?.sprite)?.palette ?? []);
       const box = part ? (() => { const a = areaOf({ strokes: [], spans: part.spans }, from.doc()!)!; const [x0, y0] = from.toPage(a.x0, a.y0), [x1, y1] = from.toPage(a.x1 + 1, a.y1 + 1); return { x0, y0, x1, y1 }; })() : { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 };
       begin([noteFor(from, part ? { spans: part.spans, layer: part.layer } : {})], box);
       return;
