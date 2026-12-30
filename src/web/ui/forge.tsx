@@ -19,12 +19,16 @@ export const ForgeNeeds = () => {
     const s = status();
     if (!s) return [];
     const painter = able("codex") || able("agy");
+    const out = (id: string) => s.agents.find((a) => a.id === id)?.outUntil;
+    const left = ["codex", "agy"].filter((id) => able(id) && !out(id));
+    const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return [
       ...s.agents.map((a) => ({
         state: a.state === "ready" ? "ok" : a.state === "signed-out" ? "todo" : "none", name: a.label, home: a.state === "missing" ? HOMES[a.id] : undefined,
         text: a.state === "missing" ? "not on this computer" : a.state === "signed-out" ? `signed out: run “${a.signIn}” in a terminal`
           : !a.plan ? "signed in with a key: billed by use"
-          : a.id !== "claude" ? "ready, directs and paints" : painter && s.python ? `ready, directs while ${able("codex") ? "Codex" : "Antigravity"} paints` : "ready, writes the pixels itself",
+          : a.id !== "claude" ? (a.outUntil ? `has nothing left to paint with until about ${clock(a.outUntil)}` : "ready, directs and paints")
+          : left.length && s.python ? `ready, directs while ${left[0] === "codex" ? "Codex" : "Antigravity"} paints` : `ready, writes the pixels itself${painter && s.python ? " until one of them can paint again" : ""}`,
       })),
       { state: s.python ? "ok" : painter ? "todo" : "none", name: "Python", text: s.python ? "ready" : "3.10 or later is needed for painting", home: s.python ? undefined : "https://www.python.org/downloads/" },
     ];

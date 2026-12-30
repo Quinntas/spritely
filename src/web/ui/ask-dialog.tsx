@@ -1,9 +1,10 @@
 /** The same request for several sprites: draw again, change, or add an animation. */
 import { createSignal, For, Show, untrack } from "solid-js";
+import type { Budgeted } from "../../shared/budget.ts";
 import { CLIP_IDEAS } from "../../shared/templates.ts";
 import { post } from "../api.ts";
-import { attempt, choices, setChoices, toast } from "../state.ts";
-import { Dialog, Field, ModelPicker, NumberInput, plural, Segments } from "./parts.tsx";
+import { attempt, choices, setChoices, state, toast } from "../state.ts";
+import { Dialog, Field, ModelPicker, NumberInput, PaintingCost, plural, Segments } from "./parts.tsx";
 import { ReferencePicker } from "./references.tsx";
 
 export type AskKind = "edit" | "draw" | "animate";
@@ -16,6 +17,10 @@ export const AskDialog = (props: { ids: string[]; kind?: AskKind; onClose: () =>
   const [passes, setPasses] = createSignal(1);
   const [references, setReferences] = createSignal<string[]>([]);
   const total = () => props.ids.length * choices().length * variants();
+  const steps = () => props.ids.map((id): Budgeted => {
+    const frames = kind() === "animate" ? CLIP_IDEAS.find((c) => c.name === clip())!.frames.length : (state.sprites[id]?.frames ?? 1);
+    return { mode: kind() === "edit" ? "edit" : "draw", editable: Array.from({ length: frames }, (_, i) => i), context: kind() === "animate" ? [0] : [] };
+  });
   const submit = () => void attempt(async () => {
     await post("/jobs", {
       ids: props.ids, kind: kind(), choices: choices(), variants: variants(),
@@ -40,7 +45,7 @@ export const AskDialog = (props: { ids: string[]; kind?: AskKind; onClose: () =>
           <textarea rows={3} placeholder={kind() === "edit" ? "Darker outline, less grey in the metal" : "Optional"} value={wish()} onInput={(e) => setWish(e.currentTarget.value)} />
         </Field>
         <ReferencePicker chosen={references()} onChange={setReferences} />
-        <div class="field"><span class="field-label">Model</span><ModelPicker choices={choices()} onChange={setChoices} /></div>
+        <div class="field"><span class="field-label">Model</span><ModelPicker choices={choices()} onChange={setChoices} /><PaintingCost choices={choices()} steps={steps()} passes={passes()} times={variants()} /></div>
         <div class="pair">
           <Field label="Variants of each"><NumberInput min={1} max={8} value={variants()} onChange={setVariants} /></Field>
           <Field label="Second looks"><NumberInput min={0} max={4} value={passes()} onChange={setPasses} /></Field>

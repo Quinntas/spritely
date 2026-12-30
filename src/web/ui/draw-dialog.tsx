@@ -1,5 +1,6 @@
 /** Asking for many drawings at once: one line per thing, times models, times variants. */
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import type { Budgeted } from "../../shared/budget.ts";
 import type { SpriteKind } from "../../shared/checks.ts";
 import { MAX_SIDE } from "../../shared/doc.ts";
 import { usualBorder } from "../../shared/staging.ts";
@@ -7,7 +8,7 @@ import { LAYERS, layerLines, parseLayers, PLANS, planFrames, usualPlan, usualSiz
 import { post } from "../api.ts";
 import { attempt, choices, folders, project, setChoices, sprites, state, toast } from "../state.ts";
 import { createLook, LookFields } from "./own-look.tsx";
-import { Check, Dialog, Field, ModelPicker, NumberInput, plural } from "./parts.tsx";
+import { Check, Dialog, Field, ModelPicker, NumberInput, PaintingCost, plural } from "./parts.tsx";
 import { ReferencePicker } from "./references.tsx";
 
 export const KIND_LABELS: Record<SpriteKind, string> = { character: "Person", creature: "Creature", item: "Item", prop: "Object", tile: "Tile", effect: "Effect", outfit: "Outfit", background: "Background", boss: "Boss in parts", interface: "Interface" };
@@ -52,6 +53,13 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
 
   const things = createMemo(() => parseLines(text()));
   const chosenPlan = () => PLANS.find((p) => p.id === plan())!;
+  const steps = (): Budgeted[] => {
+    const one: Budgeted = { mode: "draw", editable: [0], context: [] }, frames = (n: number) => Array.from({ length: n }, (_, i) => i);
+    if (layered()) return [{ ...one, parts: frames(parseLayers(layers(), kind()).length + (kind() === "boss" ? 1 : 0)) }];
+    if (kind() !== "outfit") return [{ ...one, editable: frames(planFrames(chosenPlan())) }];
+    const more = (wearers().find((s) => s.id === wearer())?.frames ?? 1) - 1;
+    return [one, ...(each() && more > 0 ? [{ ...one, editable: frames(more), context: [0] }] : [])];
+  };
   const drawings = () => things().length * choices().length * variants();
 
   const changeKind = (k: SpriteKind) => {
@@ -139,7 +147,7 @@ export const DrawDialog = (props: { kind?: SpriteKind; wearer?: string; onClose:
           </Field>
           <datalist id="folders"><For each={folders()}>{(f) => <option value={f} />}</For></datalist>
           <LookFields form={look} usual={kind() === "outfit" ? "As its wearer" : undefined} />
-          <div class="field"><span class="field-label">Model</span><ModelPicker choices={choices()} onChange={setChoices} /></div>
+          <div class="field"><span class="field-label">Model</span><ModelPicker choices={choices()} onChange={setChoices} /><PaintingCost choices={choices()} steps={steps()} passes={passes()} times={things().length * variants()} /></div>
           <div class="pair">
             <Field label="Variants of each"><NumberInput min={1} max={8} value={variants()} onChange={setVariants} /></Field>
             <Field label="Second looks" hint="It checks the result and corrects it"><NumberInput min={0} max={4} value={passes()} onChange={setPasses} /></Field>

@@ -245,6 +245,7 @@ export const runChecks = (whole: SpriteDoc, context: CheckContext): Finding[] =>
   const alive = context.kind === "character" || context.kind === "creature" || context.kind === "boss";
   /* many frames without clips are a sheet of poses, not one movement */
   const clips = doc.clips.length ? doc.clips : doc.frames.length > 1 && doc.frames.length <= 16 ? [{ name: "all", from: 0, to: doc.frames.length - 1, loop: "loop" as const }] : [];
+  const hues = doc.colors.map(hueOf);
   for (const clip of clips) {
     const order = playOrder({ ...clip, loop: "once" }).filter((i) => boxes[i]);
     if (order.length < 2) continue;
@@ -255,6 +256,13 @@ export const runChecks = (whole: SpriteDoc, context: CheckContext): Finding[] =>
       const off = order.filter((i) => Math.abs(boxes[i]!.y1 - floor) >= (order.length > 2 ? 1 : 2));
       if (off.length && off.length < order.length)
         out.push({ code: "baseline", severity: "warn", fix: "baseline", frames: off, text: `${clip.name}: the feet leave the ground line in ${list(off).toLowerCase()}.` });
+    }
+    if (grounded && order.length >= 4 && order.length <= 16) {
+      const other = recoloured(order.map((i) => pictures[i]), hues);
+      if (other.length) {
+        const frames = other.map((n) => order[n]);
+        out.push({ code: "recolour", severity: "warn", frames, text: `${clip.name}: something has another colour in ${list(frames).toLowerCase()} than in the rest.` });
+      }
     }
     /* reach: how far anything goes beyond the usual outline */
     if (order.length >= 3 && alive) {
@@ -309,6 +317,23 @@ export const runChecks = (whole: SpriteDoc, context: CheckContext): Finding[] =>
     }
   }
   return out;
+};
+
+/** Direction of a colour in degrees; what is nearly grey or black has none. */
+const hueOf = (hex: string): number | undefined => {
+  const [light, a, b] = labOf(hex);
+  return light > 0.25 && Math.hypot(a, b) >= 0.04 ? (Math.atan2(b, a) * 180) / Math.PI : undefined;
+};
+/** Pictures of one movement with far more of some hue than the others: limbs that pass hide up to 0.06 of a figure, a garment is more. */
+const recoloured = (pictures: readonly Uint8Array[], hues: readonly (number | undefined)[]): number[] => {
+  const found = new Set<number>();
+  for (let hue = 0; hue < 360; hue += 15) {
+    const near = hues.map((h) => h !== undefined && Math.abs(((h - hue + 540) % 360) - 180) <= 25);
+    const share = pictures.map((px) => { let n = 0; for (const v of px) if (v && near[v - 1]) n++; return n / solidIn(px); });
+    const usual = median(share);
+    share.forEach((s, i) => { if (s - usual > 0.08) found.add(i); });
+  }
+  return [...found].sort((a, b) => a - b);
 };
 
 const fills = (b: Box, w: number, h: number) => !(b.x0 === 0 && b.x1 === w && b.y1 - b.y0 >= h * 0.9);

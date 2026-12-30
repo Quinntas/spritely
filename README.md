@@ -84,11 +84,11 @@ This is how Spritely draws unless you choose otherwise. An agent plans the sprit
 | --- | --- | --- |
 | [Codex](https://github.com/openai/codex) | yes | yes |
 | [Antigravity](https://antigravity.google) (`agy`) | yes | yes |
-| [Claude Code](https://claude.com/product/claude-code) | yes | has no image model: Codex paints for it, or Antigravity; with neither it writes the pixels itself |
+| [Claude Code](https://claude.com/product/claude-code) | yes | has no image model: Codex paints for it, or Antigravity; when neither can, it writes the pixels itself |
 
 - **Needed**: an agent that is signed in, and [Python](https://www.python.org/downloads/) 3.10 or later for painting. The painting tools (numpy, Pillow, scipy) are installed once, into the data folder. **Model → Connected models** shows what is there and what is missing.
 - **Time**: with Codex an item or a tile takes two to six minutes, a person with several animations longer. Antigravity can take a quarter of an hour. Claude Code writing pixels takes under a minute.
-- **Your plan**: painting uses up the agent's own allowance quickly. On ChatGPT Plus, one walking person took very roughly a tenth of the five-hour allowance. Antigravity counts pictures separately: on Google AI Pro they were used up after about five, enough for two items, and came back hours later. When a limit is reached the drawing waits and goes on by itself, and the other agents keep working.
+- **Your plan**: painting uses up the agent's own allowance quickly. On ChatGPT Plus, one walking person took very roughly a tenth of the five-hour allowance. Antigravity counts pictures separately: on Google AI Pro they were used up after about five, enough for two items, and came back hours later. Before you ask for drawings, the page says how many pictures they may take. When a limit is reached the drawing waits and goes on by itself, and the other agents keep working. What was delivered by then is kept. Give a waiting drawing to Claude Code and it goes on at once: it uses what is painted, or writes the pixels itself when nobody can paint.
 - **Your sign-in stays with the agent**: Spritely starts the program its maker published, unchanged, and never reads or keeps its sign-in. You use it under your own account and its terms, so it is meant for you, on your computer, not for a server that others share.
 - **What agents may do**: each drawing has a folder of its own. Codex and Antigravity run in their sandbox, without a network, and can write only there. Claude Code has no such sandbox everywhere: its file tools stay in that folder and Python is the only program it may start, but that Python isn't confined.
 
@@ -119,6 +119,7 @@ The desktop app has another port, usually 4410. **Model → Connected models** s
 
 - **The look comes first.** An agent can't have anything drawn for a project whose style and palette nobody has set. It is told so, and sets them with `configure_project`.
 - **It uses your allowance.** Every drawing an agent asks for counts like your own. `configure_generation` sets the model and how many drawings run at the same time.
+- **Animations add up.** An agent can have several animations of one sprite drawn at the same time; each take it uses adds its own.
 - **Changes can be taken back.** What an agent draws or changes itself leaves the version before under **File → Versions**. Deleting sprites or projects can't be undone, and an export replaces files of the same name; these tools are marked as destructive, so that an agent can ask you first.
 - **Keys stay with you.** No tool shows or takes keys or sign-ins.
 

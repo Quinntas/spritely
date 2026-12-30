@@ -1,6 +1,7 @@
 /** Small pieces every page uses. */
 import type { JSX } from "@solidjs/web";
 import { For, onSettled, Show } from "solid-js";
+import { type Budgeted, pictureBudget } from "../../shared/budget.ts";
 import { effortsFor, type Effort } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -86,6 +87,14 @@ export const Toasts = () => (
 export const FORGE_TIMES = "Counts towards the limits of the agent you choose. An item takes 2 to 6 minutes with Codex, a person who walks longer. Antigravity is slower and paints only a few pictures every few hours.";
 
 /** One or several models with their thinking level. */
+/** What Sprite Forge may paint for a request, before it is sent; nothing where a model writes the pixels. */
+export const PaintingCost = (props: { choices: readonly ModelChoice[]; steps: readonly Budgeted[]; passes: number; times: number }) => {
+  /* Claude Code only has things painted when one of the others is there */
+  const painters = () => props.choices.filter((c) => { const at = state.credentials.find((x) => x.id === c.credentialId); return at?.provider === "forge" && (!c.model.startsWith("claude/") || at.models.some((m) => !m.id.startsWith("claude/"))); }).length;
+  const pictures = () => painters() * props.times * (props.steps.reduce((n, s) => n + pictureBudget(s), 0) + props.passes * pictureBudget({ mode: "review", editable: [], context: [] }));
+  return <Show when={pictures()}>{(n) => <p class={n() > 40 ? "callout" : "muted small"}>Up to {plural(n(), "picture")} painted from your plan.{n() > 40 ? " That can use up a plan's limit; start with fewer, or lower the second looks." : ""}</p>}</Show>;
+};
+
 export const ModelPicker = (props: { choices: readonly ModelChoice[]; onChange: (choices: ModelChoice[]) => void; single?: boolean }) => {
   const update = (at: number, change: Partial<ModelChoice>) => props.onChange(props.choices.map((c, i) => (i === at ? { ...c, ...change } : c)));
   const add = () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { applyFix, runChecks, strayPixels } from "../src/shared/checks.ts";
-import { blankFrame, colorIndex, compactColors, flatten, fromWire, newDoc, playOrder, shiftClips, type SpriteDoc, toWire } from "../src/shared/doc.ts";
+import { addClips, blankFrame, cloneDoc, cloneFrame, colorIndex, compactColors, flatten, fromWire, newDoc, playOrder, resizeDoc, shiftClips, type SpriteDoc, toWire, uid } from "../src/shared/doc.ts";
 import { colorByName, DEFAULT_PALETTE, formatPalette, paletteColors, parsePalette } from "../src/shared/palette.ts";
 import { detectScale, dropBackground, quantize, shrink } from "../src/shared/pixelize.ts";
 import { encodeFrames, encodeKeys, Painter } from "../src/shared/script.ts";
@@ -94,8 +94,45 @@ const person = (frames = 1) => {
 };
 const codes = (doc: SpriteDoc, figure = 0) => runChecks(doc, { kind: "character", ramps: DEFAULT_PALETTE, lock: true, figure }).map((f) => f.code);
 
+test("animations drawn at the same time all stay; anything else takes the sprite's place", () => {
+  const now = person(2);
+  now.clips = [{ name: "idle", from: 0, to: 1, loop: "loop" }];
+  /** A take that began from a sprite, with a clip in a colour of its own. */
+  const take = (from: SpriteDoc, name: string, count: number, color: string, wider = 0): SpriteDoc => {
+    const doc = resizeDoc(from, from.w + wider, from.h, wider, 0), at = doc.frames.length;
+    const more = Array.from({ length: count }, () => { const f = { ...cloneFrame(doc.frames[0]), id: uid() }; f.cels[0].fill(colorIndex(doc, color), 0, 3); return f; });
+    return { ...doc, frames: [...doc.frames, ...more], clips: [...doc.clips, { name, from: at, to: at + count - 1, loop: "once" }] };
+  };
+  const [jab, kick] = [take(now, "jab", 3, "#ff0000"), take(now, "kick", 2, "#00ff00", 4)];
+  const both = addClips(addClips(now, jab, true)!, kick, true)!;
+  expect(both.clips.map((c) => [c.name, c.from, c.to])).toEqual([["idle", 0, 1], ["jab", 2, 4], ["kick", 5, 6]]);
+  /* the canvas grew at the left for one of them, and all stand where they stood */
+  expect([both.w, both.pivot.x - now.pivot.x]).toEqual([now.w + 4, 4]);
+  const at = (frame: number, x: number) => both.colors[both.frames[frame].cels[0][x] - 1];
+  expect([at(2, 4), at(5, 0), at(0, 4)]).toEqual(["#ff0000", "#00ff00", undefined as unknown as string]);
+  /* drawn again, an animation takes the place of the old one */
+  const better = addClips(both, take(now, "jab", 2, "#0000ff"), true)!;
+  expect(better.clips.map((c) => [c.name, c.from, c.to])).toEqual([["idle", 0, 1], ["kick", 2, 3], ["jab", 4, 5]]);
+  /* one that began from a changed take brings the change with it, and one without new frames is a change */
+  const changed = cloneDoc(now);
+  changed.frames[0].cels[0].fill(0, 0, now.w * 8);
+  expect(addClips(now, take(changed, "jab", 2, "#ff0000"), false)).toBeUndefined();
+  expect(addClips(now, take(now, "jab", 2, "#ff0000"), false)?.frames.length).toBe(4);
+  expect(addClips(now, changed, true)).toBeUndefined();
+});
+
 describe("checks", () => {
   test("a clean figure passes", () => expect(codes(person(), 26)).toEqual([]));
+  test("a garment that changes colour for some steps is found; an arm that passes is not", () => {
+    const doc = person(6);
+    doc.clips = [{ name: "walk", from: 0, to: 5, loop: "loop" }];
+    const red = colorIndex(doc, "#b03028"), blue = doc.colors.indexOf(colorByName(DEFAULT_PALETTE, "blue3")!) + 1;
+    const dye = (frame: number, count: number) => { const px = doc.frames[frame].cels[0]; for (let i = 0, n = 0; i < px.length && n < count; i++) if (px[i] === blue) { px[i] = red; n++; } };
+    dye(1, 6);
+    expect(codes(doc)).not.toContain("recolour");
+    dye(2, 40); dye(4, 40);
+    expect(runChecks(doc, { kind: "character" }).find((f) => f.code === "recolour")).toMatchObject({ frames: [2, 4], text: expect.stringContaining("walk: something has another colour in ") });
+  });
   test("wrong height, loose pixels and foreign colours are found and repaired", () => {
     const doc = person();
     expect(codes(doc, 24)).toContain("figure");

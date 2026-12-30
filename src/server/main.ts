@@ -3,7 +3,7 @@ import { join, normalize } from "node:path";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { version } from "../../package.json";
 import type { SpriteKind } from "../shared/checks.ts";
-import { type DocWire, fromWire, MAX_SIDE, newDoc, type SpriteDoc, uid } from "../shared/doc.ts";
+import { addClips, type DocWire, fromWire, MAX_SIDE, newDoc, type SpriteDoc, uid } from "../shared/doc.ts";
 import { lookOf, type OwnLook } from "../shared/look.ts";
 import { MAX_PARALLEL, PROVIDERS, type ProviderId } from "../shared/models.ts";
 import { outfitFor } from "../shared/outfit.ts";
@@ -302,9 +302,13 @@ on("GET /sprites/:id/takes", ({ params: [id] }) => store.listTakes(id));
 on("POST /takes/:id/use", ({ params: [id] }) => {
   const take = store.getTake(id);
   store.remember(take.spriteId, "Before another take");
-  for (const other of store.listTakes(take.spriteId)) if (other.status === "used") store.patchTake(other.id, { status: "open" });
+  const job = store.listJobs(store.getMeta(take.spriteId).projectId).find((j) => j.id === take.jobId);
+  const now = store.getDoc(take.spriteId), drawn = fromWire(take.doc), joined = addClips(now, drawn, job?.kind === "animate" && !job.params.takeId), next = joined ?? drawn;
+  /* one whose animations are all still there stays in use beside it */
+  const [there, before] = [new Set(next.frames.map((f) => f.id)), new Set(now.frames.map((f) => f.id))];
+  for (const other of store.listTakes(take.spriteId)) if (other.status === "used" && !(joined && other.doc.frames.every((f) => there.has(f.id) || !before.has(f.id)))) store.patchTake(other.id, { status: "open" });
   store.patchTake(id, { status: "used" });
-  store.saveDoc(take.spriteId, fromWire(take.doc));
+  store.saveDoc(take.spriteId, next);
   announce(take.spriteId);
   publish({ type: "take", spriteId: take.spriteId });
   return store.getSprite(take.spriteId);

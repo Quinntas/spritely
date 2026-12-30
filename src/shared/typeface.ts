@@ -160,14 +160,19 @@ export const glyphOf = (char: string): Glyph | undefined => {
   return { w, h: ROWS, on };
 };
 
-/** Twice or three times as large with round corners instead of steps (Scale2x and Scale3x), so that strokes stay smooth. */
+/**
+ * Twice or three times as large with round corners instead of steps (Scale2x and Scale3x), so that strokes stay smooth.
+ * Where two straight strokes meet the corner stays sharp: it is what tells a D from an O.
+ */
 export const enlarge = (g: Glyph, by: number): Glyph => {
   if (by === 1) return g;
   const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < g.w && y < g.h ? g.on[y * g.w + x] : 0);
   const out = { w: g.w * by, h: g.h * by, on: new Uint8Array(g.w * by * g.h * by) };
   for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) {
     const [a, b, c, d, e, f, q, h, i] = [at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1), at(x - 1, y), at(x, y), at(x + 1, y), at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1)];
-    const cut = b !== h && d !== f;
+    const [dx, dy] = [d ? -1 : 1, b ? -1 : 1];
+    const sharp = e && !!d !== !!f && !!b !== !!h && at(x + 2 * dx, y) && at(x, y + 2 * dy) && !at(x + dx, y + dy);
+    const cut = !sharp && b !== h && d !== f;
     const part = by === 2
       ? [cut && d === b ? d : e, cut && b === f ? f : e, cut && d === h ? d : e, cut && h === f ? f : e]
       : [

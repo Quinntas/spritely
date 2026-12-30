@@ -247,6 +247,46 @@ export const shiftClips = (clips: readonly Clip[], at: number, count: number): C
     return to < from ? [] : [{ ...c, from, to }];
   });
 
+/**
+ * The sprite as it is now with the animations a take adds to it, so that several drawn at the same time all stay.
+ * An animation of the same name makes way. Undefined when the take is something else: then it takes the sprite's place.
+ * `begun` says that it began from the sprite itself; otherwise the frames both have must look the same, or a change would be lost.
+ */
+export const addClips = (now: SpriteDoc, take: SpriteDoc, begun: boolean): SpriteDoc | undefined => {
+  const mine = new Set(now.frames.map((f) => f.id));
+  const from = take.frames.findLastIndex((f) => mine.has(f.id)) + 1;
+  const clips = take.clips.filter((c) => c.to >= from);
+  /* a new frame between old ones belongs to an animation that is there already */
+  if (!begun && take.frames.slice(0, from).some((f) => !mine.has(f.id))) return undefined;
+  if (!from || from === take.frames.length || clips.some((c) => c.from < from) || now.layers.length !== take.layers.length || now.layers.some((l, i) => l.id !== take.layers[i].id)) return undefined;
+  /* a canvas grows around its pivot; one of the same size has not grown */
+  const same = now.w === take.w && now.h === take.h, [a, b] = [now.pivot, same ? now.pivot : take.pivot];
+  const [left, top] = [Math.max(a.x, b.x), Math.max(a.y, b.y)];
+  const [w, h] = [left + Math.max(now.w - a.x, take.w - b.x), top + Math.max(now.h - a.y, take.h - b.y)];
+  if (w > MAX_SIDE || h > MAX_SIDE) return undefined;
+  let doc = resizeDoc(now, w, h, left - a.x, top - a.y);
+  const grown = resizeDoc(take, w, h, left - b.x, top - b.y);
+  const look = (d: SpriteDoc, f: Frame) => f.cels.map((cel) => Array.from(cel, (v) => (v ? d.colors[v - 1] : "")).join()).join("|");
+  if (!begun && grown.frames.slice(0, from).some((f) => look(grown, f) !== look(doc, doc.frames.find((o) => o.id === f.id)!))) return undefined;
+  for (const name of clips.map((c) => c.name)) {
+    const old = doc.clips.find((c) => c.name === name);
+    if (!old) continue;
+    const others = doc.clips.filter((c) => c !== old);
+    if (others.some((c) => c.to >= old.from && c.from <= old.to)) { doc.clips = others; continue; }
+    const count = old.to - old.from + 1;
+    if (count === doc.frames.length) return undefined;
+    doc = { ...doc, frames: doc.frames.filter((_, i) => i < old.from || i > old.to), clips: shiftClips(others, old.from, -count) };
+  }
+  const added = { ...grown, frames: grown.frames.slice(from) };
+  compactColors(doc);
+  compactColors(added);
+  if (new Set([...doc.colors, ...added.colors]).size > MAX_COLORS || doc.frames.length + added.frames.length > MAX_FRAMES) return undefined;
+  const signs = [0, ...added.colors.map((c) => colorIndex(doc, c))];
+  for (const f of added.frames) f.cels = f.cels.map((cel) => cel.map((v) => signs[v]));
+  const at = doc.frames.length;
+  return { ...doc, frames: [...doc.frames, ...added.frames], clips: [...doc.clips, ...clips.map((c) => ({ ...c, from: c.from - from + at, to: c.to - from + at }))] };
+};
+
 /** The order in which the frames of a clip are shown once through. */
 export const playOrder = (clip: Pick<Clip, "from" | "to" | "loop">): number[] => {
   const order = Array.from({ length: Math.max(0, clip.to - clip.from + 1) }, (_, i) => clip.from + i);

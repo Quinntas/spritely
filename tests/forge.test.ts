@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { waitFrom } from "../src/server/llm.ts";
@@ -208,16 +208,78 @@ test("a limit stops one agent and not the others", async () => {
   expect((await until(job.id, "done", "failed")).error).toBeUndefined();
 });
 
-test("waits when whoever paints for it has nothing left", async () => {
+const again = async () => { child.kill(); await child.exited; await start(); };
+const noteOf = async (job: Job) => (await api<Take[]>("GET", `/sprites/${job.spriteId}/takes`)).find((t) => t.jobId === job.id)!.note;
+const claude = () => ({ credentialId: forge.id, model: "claude/claude-opus-5-6" });
+/** Runs that direct, not those that only write pixels. */
+const directed = () => calls().filter((c) => !c.args.includes("--system-prompt-file"));
+
+test("Claude Code writes the pixels when nobody has anything left to paint with, or uses what is painted", async () => {
   mode("painter-spent");
-  const { job } = await make("Weaver", 0, "claude/claude-opus-5-6");
-  const waiting = await until(job.id, "waiting", "failed");
-  expect(waiting.error).toContain("Nobody can paint right now");
-  expect(Math.round((waiting.retryAt! - Date.now()) / 3_600_000)).toBe(3);
-  expect(calls()).toHaveLength(1);
+  const first = await until((await make("Weaver", 0, claude().model)).job.id, "done", "failed", "waiting");
+  expect([first.status, first.error, await noteOf(first)]).toEqual(["done", undefined, expect.stringContaining("the pixels were written instead")]);
+  expect(directed()).toHaveLength(1);
+  const { agents } = await api("GET", "/forge");
+  expect(agents.map((a: any) => a.outUntil && Math.round((a.outUntil - Date.now()) / 3_600_000))).toEqual([3, 3, undefined]);
+  /* the next one doesn't ask in vain */
+  const second = await until((await make("Dyer", 1, claude().model)).job.id, "done", "failed", "waiting");
+  expect([second.status, second.pictures, directed().length]).toEqual(["done", undefined, 1]);
+  /* Codex left a painting behind */
+  mode("limit-painted");
+  const { job } = await make("Potter");
+  await until(job.id, "waiting");
   mode("");
-  await api("POST", "/jobs/retry", { ids: [job.id] });
-  expect((await until(job.id, "done", "failed")).error).toBeUndefined();
+  await api("POST", "/jobs/retry", { ids: [job.id], choice: claude() });
+  expect((await until(job.id, "done", "failed", "waiting")).status).toBe("done");
+  expect(directed().at(-1)).toMatchObject({ who: "claude", prompt: expect.stringContaining("Nobody can paint now") });
+  await again();
+});
+
+test("what was delivered is kept when a limit comes after it", async () => {
+  mode("limit-delivered");
+  const { job } = await make("Baker");
+  /* what it may cost is known before anything runs */
+  expect(job.pictures).toBe(10);
+  const done = await until(job.id, "done", "failed", "waiting");
+  expect([done.status, await noteOf(done)]).toEqual(["done", expect.stringContaining("stopped after it had delivered")]);
+  /* found in the folder by another agent, it is taken as it is */
+  mode("limit-painted");
+  const other = (await make("Brewer")).job;
+  await until(other.id, "waiting");
+  const [from, to] = [join(data, "forge/runs", other.id), join(home, "delivered")];
+  mode("limit-delivered");
+  mkdirSync(to, { recursive: true });
+  writeFileSync(join(to, "task.json"), readFileSync(join(from, "task.json")));
+  await Bun.spawn([process.execPath, resolve("tests/fake-agent.ts"), "codex", "exec"], { cwd: to, env: { ...process.env, FAKE_AGENT: notes }, stdin: new Blob([""]), stdout: "ignore" }).exited;
+  cpSync(join(to, "out"), join(from, "out"), { recursive: true });
+  const before = calls().length;
+  await api("POST", "/jobs/retry", { ids: [other.id], choice: claude() });
+  expect((await until(other.id, "done", "failed", "waiting")).status).toBe("done");
+  expect(calls()).toHaveLength(before);
+  /* and an agent that asks is told */
+  await api("PATCH", `/projects/${project}`, { style: "plain" });
+  const response = await fetch(`${base}/mcp`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request_drawings", arguments: { sprites: [job.spriteId], what: "animate", clips: [{ name: "jump", loop: "once", ms: 90, frames: ["rising", "falling"] }], models: [{ model: "codex/gpt-6.3-astra" }], second_looks: 1 } } }), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" } });
+  const reply = await response.text();
+  expect(reply).toMatch(/pictures_at_most\\":8/);
+  const asked = (await api("GET", `/projects/${project}`)).jobs.find((j: Job) => j.spriteId === job.spriteId && j.kind === "animate");
+  await api("POST", "/jobs/cancel", { ids: [asked.id] });
+  await again();
+});
+
+test("a limit in the second look keeps the drawing, and those that wait say for whom", async () => {
+  mode("limit-second");
+  const { job } = await make("Cooper", 1);
+  const done = await until(job.id, "done", "failed", "waiting");
+  expect([done.status, await noteOf(done)]).toEqual(["done", expect.stringContaining("The second look was skipped")]);
+  const waiting = await until((await make("Glazier")).job.id, "waiting");
+  expect([waiting.error, waiting.startedAt, waiting.worked]).toEqual(["Waits for Codex, which reached a limit while it drew “Cooper”.", undefined, undefined]);
+  /* Antigravity still paints for Claude Code */
+  mode("");
+  await api("POST", "/jobs/retry", { ids: [waiting.id], choice: claude() });
+  const other = await until(waiting.id, "done", "failed", "waiting");
+  expect([other.status, other.startedAt, other.worked! > 0]).toEqual(["done", undefined, true]);
+  expect(calls().at(-1)!.prompt).toContain("image --route antigravity-cli");
+  await again();
 });
 
 test("a usage limit waits and goes on, and another model can take over", async () => {

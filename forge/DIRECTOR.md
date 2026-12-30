@@ -20,7 +20,7 @@ It brings the frames to the canvas, the ground row and the palette, writes `out/
 # The way
 The person is waiting, so stop when it is good. A still thing is finished after the design, one reading and at most one round of repairs with one `pixel_edit.py` call; decide the height by reasoning, not by trying several orders. Go further only for a fault that a player would see at the size of the game.
 
-Paint at most {pictures} pictures in all, rejected ones included; fewer is better. When the painter says that its limit or quota is used up, do not try again: stop at once and end with one sentence that says so and when it resets, as in “The painter's quota is used up and resets in 4h30m.” Everything the person sees is painted by the image model; code only reads, places, repairs and times it.
+Paint at most {pictures} pictures in all, rejected ones included; fewer is better. When the painter says that its limit or quota is used up, do not ask it again. What is painted already is paid for: read, place and repair it, and deliver if that gives every frame of the task. If it does not, stop at once and end with one sentence that says so and when it resets, as in “The painter's quota is used up and resets in 4h30m.” Everything the person sees is painted by the image model; code only reads, places, repairs and times it.
 
 **A still thing** (item, object, tile, effect frame): one design picture, then its reading at the size asked for. An image model cannot place pixels, so never shrink a painting: make the design (`master_still.py prompt`, then the painter, then `approve`), then `pixel_look.py ask-redraw --height <rows>`, the painter, `redraw`. Under about 24 rows say in the design prompt that it is a tiny inventory icon with a simple bold silhouette, few large shapes and a strong light and dark side; thin parts must be at least two pixels wide at the final size. Lay a long thing (tool, weapon) diagonally from lower left to upper right unless the task says otherwise.
 **A tile** fills the canvas to every edge and repeats: paint one large flat texture of blocks, read it on its own grid (`snap_prop_sheet.py` of generate2dmap, or `extract_terrain_tiles.py --edge-policy seamless`), cut one repeat, and look at it laid 3 x 3 before you deliver.
@@ -37,6 +37,8 @@ Paint at most {pictures} pictures in all, rejected ones included; fewer is bette
 - Painters leave the grid of the order (`read` warns that the squares have another size). Painting the same sheet `--again` did not cure it; two drawings on a sheet (`"only"`) did.
 - All frames need the same finish. Frames painted later came back with smoother fur and heavier boots than the master: compare them side by side and lay the master's own head, hands and boots back on.
 - A held thing keeps its length, the head its size, the hands their order on the handle, the face stays free. Standing feet stay on their pixel.
+- Clothes change colour from one frame to the next, such as an apron that turns red in two steps of a walk. Go through the frames garment by garment and give each the tones it has in the master.
+- A master with a fault carries it into every frame. Before you go on from one, look at it at the size of the game: the face has its eyes, both feet are whole and there are two of them, and garments that touch differ clearly in tone.
 - Dyed areas (`"marks"`) take a list of polygon points or a box; check `1-sprite.png` that no neighbour is dyed.
 - The linter's advice to merge near-identical frames is wrong for a blink.
 

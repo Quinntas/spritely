@@ -159,6 +159,15 @@ test("variants become takes to choose from, remarks reach the next one, in-betwe
   expect((await api("GET", `/sprites/${sprite.id}/history`)).length).toBe(1);
 });
 
+test("animations of one sprite drawn at the same time are all kept", async () => {
+  const { sprite, jobs } = await make("Boxer");
+  await until(jobs[0].id, "done");
+  const asked = await Promise.all(["jab", "kick"].map(async (name) => (await api<Job[]>("POST", "/jobs", { ids: [sprite.id], kind: "animate", choices: [choice()], variants: 1, params: { instructions: "", passes: 0, clips: [{ name, loop: "once", ms: 90, frames: ["out", "back"] }] } }))[0]));
+  for (const { id } of asked) await api("POST", `/takes/${(await until(id, "done", "failed")).takeId}/use`);
+  expect((await api("GET", `/sprites/${sprite.id}`)).doc.clips.map((c: any) => [c.name, c.from, c.to])).toEqual([["idle", 0, 1], ["walk", 2, 5], ["jab", 6, 7], ["kick", 8, 9]]);
+  expect((await api<Take[]>("GET", `/sprites/${sprite.id}/takes`)).map((t) => t.status)).toEqual(["used", "used", "used"]);
+});
+
 test("marks on a picture reach the model as words and as a picture, step by step", async () => {
   const { sprite, jobs } = await make("Marked");
   await until(jobs[0].id, "done");
