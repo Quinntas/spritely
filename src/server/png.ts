@@ -1,4 +1,4 @@
-import { crc32, deflateSync } from "node:zlib";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { colorWords, flatten, type SpriteDoc } from "../shared/doc.ts";
 import { areaOf, type Remark } from "../shared/remarks.ts";
 
@@ -26,6 +26,37 @@ export const encodePng = ({ w, h, rgba }: Picture): Uint8Array => {
   ]));
 };
 
+/** Reads what forge/deliver.py writes: eight bits a channel with alpha, not interlaced. */
+export const decodePng = (file: Uint8Array, most = 1024): Picture => {
+  const bytes = Buffer.from(file.buffer, file.byteOffset, file.length);
+  if (bytes.length < 33 || bytes.readUInt32BE(0) !== 0x89504e47) throw new Error("That is not a PNG");
+  const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+  if (bytes[24] !== 8 || bytes[25] !== 6 || bytes[28] !== 0) throw new Error("That PNG isn't plain RGBA");
+  if (w < 1 || h < 1 || w > most || h > most) throw new Error(`That picture is ${w}x${h}; ${most} is the most`);
+  const data: Buffer[] = [];
+  for (let at = 8; at + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(at);
+    if (bytes.toString("latin1", at + 4, at + 8) === "IDAT") data.push(bytes.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  const row = w * 4;
+  const raw = inflateSync(Buffer.concat(data), { maxOutputLength: (row + 1) * h });
+  if (raw.length !== (row + 1) * h) throw new Error("That PNG is cut off");
+  const rgba = new Uint8Array(row * h);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (row + 1)];
+    for (let i = 0; i < row; i++) {
+      const left = i >= 4 ? rgba[y * row + i - 4] : 0;
+      const up = y ? rgba[(y - 1) * row + i] : 0;
+      const corner = y && i >= 4 ? rgba[(y - 1) * row + i - 4] : 0;
+      const [a, b, c] = [Math.abs(up - corner), Math.abs(left - corner), Math.abs(left + up - 2 * corner)];
+      const guess = filter === 1 ? left : filter === 2 ? up : filter === 3 ? (left + up) >> 1 : filter === 4 ? (a <= b && a <= c ? left : b <= c ? up : corner) : 0;
+      rgba[y * row + i] = raw[y * (row + 1) + 1 + i] + guess;
+    }
+  }
+  return { w, h, rgba };
+};
+
 export const blankPicture = (w: number, h: number, color = 0): Picture => {
   const rgba = new Uint8Array(w * h * 4);
   if (color) new Uint32Array(rgba.buffer).fill(color);
@@ -44,6 +75,13 @@ export const paint = (target: Picture, px: Uint8Array, w: number, h: number, wor
         out.fill(words[v], at, at + scale);
       }
     }
+};
+
+/** One frame alone, on clear ground. */
+export const framePicture = (doc: SpriteDoc, frame: number, scale = 1): Uint8Array => {
+  const out = blankPicture(doc.w * scale, doc.h * scale);
+  paint(out, flatten(doc, frame), doc.w, doc.h, colorWords(doc.colors), 0, 0, scale);
+  return encodePng(out);
 };
 
 /* 3 × 5 digits, one row of bits per number */

@@ -61,7 +61,7 @@ const KINDS: Record<SpriteKind, string> = {
   effect: "an effect: bright, readable for a moment, clear background",
 };
 
-const frameList = (frames: readonly number[]): string =>
+export const frameList = (frames: readonly number[]): string =>
   frames.length > 2 && frames.at(-1)! - frames[0] === frames.length - 1 ? `${frames[0]} to ${frames.at(-1)}` : frames.join(", ");
 
 export const projectText = (project: Project): string => {
@@ -105,6 +105,24 @@ export interface Task {
   remarks?: Remark[];
 }
 
+/** What the thing is, its canvas, and what every frame shows. `commands` adds what only a model that writes drawing commands needs. */
+export const taskText = (task: Task, commands = true): string => {
+  const { doc, project } = task;
+  const ground = doc.pivot.y;
+  const spec = [
+    `# Task\n${task.name}: ${KINDS[task.kind]}.`,
+    task.brief.trim(),
+    `Canvas ${doc.w}x${doc.h} (x 0-${doc.w - 1}, y 0-${doc.h - 1}), ${doc.frames.length} frame${doc.frames.length > 1 ? "s" : ""}.`,
+    task.kind === "tile" ? "" : task.kind === "effect" || task.kind === "item" ? "Centre it with a clear margin of at least one pixel." : `The lowest pixels stand on row ${ground}; the body's middle is at x ${doc.pivot.x}.`,
+    task.kind === "character" && project.figure ? `Standing, the person covers rows ${ground - project.figure + 1} to ${ground}, exactly ${project.figure} rows.` : "",
+    commands && doc.layers.length > 1 ? `Layers, bottom first: ${doc.layers.map((l) => l.name).join(", ")}. Switch with "@layer name".` : "",
+  ].filter(Boolean);
+  if (task.plan.length)
+    spec.push("Frame plan:\n" + task.plan.map((c) => `${c.name} (${c.loop === "loop" ? "loops" : c.loop === "once" ? "plays once" : "back and forth"}, ${c.ms} ms a frame)\n${c.frames.map((f, i) => `  frame ${c.at + i}: ${f}`).join("\n")}`).join("\n"));
+  if (task.turnedDown.length) spec.push(`Earlier takes were turned down for this:\n${task.turnedDown.map((r) => `- ${r}`).join("\n")}`);
+  return spec.join("\n");
+};
+
 export const buildParts = (task: Task): Part[] => {
   const { doc, project, editable } = task;
   const parts: Part[] = [{ type: "text", text: projectText(project) }];
@@ -121,19 +139,7 @@ export const buildParts = (task: Task): Part[] => {
     parts.push({ type: "image", png: picture.png });
   }
 
-  const ground = doc.pivot.y;
-  const spec = [
-    `# Task\n${task.name}: ${KINDS[task.kind]}.`,
-    task.brief.trim(),
-    `Canvas ${doc.w}x${doc.h} (x 0-${doc.w - 1}, y 0-${doc.h - 1}), ${doc.frames.length} frame${doc.frames.length > 1 ? "s" : ""}.`,
-    task.kind === "tile" ? "" : task.kind === "effect" || task.kind === "item" ? "Centre it with a clear margin of at least one pixel." : `The lowest pixels stand on row ${ground}; the body's middle is at x ${doc.pivot.x}.`,
-    task.kind === "character" && project.figure ? `Standing, the person covers rows ${ground - project.figure + 1} to ${ground}, exactly ${project.figure} rows.` : "",
-    doc.layers.length > 1 ? `Layers, bottom first: ${doc.layers.map((l) => l.name).join(", ")}. Switch with "@layer name".` : "",
-  ].filter(Boolean);
-  if (task.plan.length)
-    spec.push("Frame plan:\n" + task.plan.map((c) => `${c.name} (${c.loop === "loop" ? "loops" : c.loop === "once" ? "plays once" : "back and forth"}, ${c.ms} ms a frame)\n${c.frames.map((f, i) => `  frame ${c.at + i}: ${f}`).join("\n")}`).join("\n"));
-  if (task.turnedDown.length) spec.push(`Earlier takes were turned down for this:\n${task.turnedDown.map((r) => `- ${r}`).join("\n")}`);
-  text(spec.join("\n"));
+  text(taskText(task));
 
   const filled = (i: number) => flatten(doc, i).some((v) => v !== 0);
   const known = [...new Set([...task.context, ...editable])].filter((i) => doc.frames[i] && filled(i)).sort((a, b) => a - b);

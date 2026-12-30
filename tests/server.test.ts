@@ -13,7 +13,7 @@ let child: ReturnType<typeof Bun.spawn>;
 let base = "";
 
 const start = async () => {
-  child = Bun.spawn(["bun", "src/server/main.ts"], { env: { ...process.env, PORT: "0", SPRITELY_DATA: data, SPRITELY_RETRY_MS: "30" }, stdout: "pipe", stderr: "inherit" });
+  child = Bun.spawn(["bun", "src/server/main.ts"], { env: { ...process.env, PORT: "0", SPRITELY_DATA: data, SPRITELY_RETRY_MS: "30", SPRITELY_AGENTS: "none" }, stdout: "pipe", stderr: "inherit" });
   const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
   base = /http:\S+/.exec(new TextDecoder().decode((await reader.read()).value))![0];
   reader.releaseLock();
@@ -182,7 +182,7 @@ test("marks on a picture reach the model as words and as a picture, step by step
 });
 
 test("two servers can't use the same folder", async () => {
-  const second = Bun.spawn(["bun", "src/server/main.ts"], { env: { ...process.env, PORT: "0", SPRITELY_DATA: data }, stdout: "pipe", stderr: "pipe" });
+  const second = Bun.spawn(["bun", "src/server/main.ts"], { env: { ...process.env, PORT: "0", SPRITELY_DATA: data, SPRITELY_AGENTS: "none" }, stdout: "pipe", stderr: "pipe" });
   expect(await second.exited).toBe(75);
   expect(await new Response(second.stderr).text()).toContain("Another Spritely is using");
 });

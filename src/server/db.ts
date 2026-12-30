@@ -50,6 +50,7 @@ create table if not exists credentials (
   id text primary key, provider text not null, label text not null, base_url text, model text not null, effort text,
   secret text, is_default integer not null, models text not null, needs_reconnect integer not null, created_at integer not null
 );
+create table if not exists settings (key text primary key, value text not null);
 `);
 
 type Row = Record<string, any>;
@@ -64,6 +65,11 @@ const must = <T>(value: T | null | undefined, what: string): T => {
   if (value === null || value === undefined) throw new NotFound(`This ${what} does not exist any more`);
   return value;
 };
+
+/* ---- what the program itself has to remember ---- */
+
+export const getSetting = (key: string): string | undefined => db.query<{ value: string }, [string]>("select value from settings where key = ?").get(key)?.value;
+export const setSetting = (key: string, value: string): void => void db.query("insert into settings values (?,?) on conflict(key) do update set value = excluded.value").run(key, value);
 
 /* ---- projects ---- */
 

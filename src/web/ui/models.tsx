@@ -4,7 +4,8 @@ import type { Credential } from "../../shared/types.ts";
 import { del, patch, post } from "../api.ts";
 import { desktop } from "../desktop.ts";
 import { attempt, modelsOf, setState, state, toast } from "../state.ts";
-import { Dialog, Field, Icon } from "./parts.tsx";
+import { CheckAgain, ForgeNeeds, ForgeSetup } from "./forge.tsx";
+import { Dialog, Field, FORGE_TIMES, Icon } from "./parts.tsx";
 
 const KEY_PAGES: Partial<Record<ProviderId, string>> = {
   openai: "https://platform.openai.com/api-keys", anthropic: "https://platform.claude.com/settings/keys", gemini: "https://aistudio.google.com/apikey",
@@ -27,9 +28,10 @@ const Connected = (props: { credential: Credential; onReconnect: () => void }) =
         <span class="spacer" />
         <Show when={c().needsReconnect}><button type="button" class="primary" onClick={() => props.onReconnect()}>Connect again</button></Show>
         <Show when={!c().isDefault}><button type="button" onClick={() => change({ isDefault: true })}>Make default</button></Show>
-        <button type="button" onClick={() => void attempt(async () => { const r = await post<Credential>(`/credentials/${c().id}/models`); toast(`${r.models.length} models found`); })}>Refresh models</button>
+        <Show when={c().provider !== "forge"} fallback={<CheckAgain />}><button type="button" onClick={() => void attempt(async () => { const r = await post<Credential>(`/credentials/${c().id}/models`); toast(`${r.models.length} models found`); })}>Refresh models</button></Show>
         <button type="button" class="danger" onClick={() => setAsking(true)}>Disconnect</button>
       </div>
+      <Show when={c().provider === "forge"}><p class="muted">{FORGE_TIMES}</p><ForgeNeeds /></Show>
       <div class="pair three">
         <Show when={many()}><Field label="Find a model"><input type="search" value={filter()} onInput={(e) => setFilter(e.currentTarget.value)} placeholder={`${c().models.length} models`} /></Field></Show>
         <Field label="Model">
@@ -51,7 +53,7 @@ const Connected = (props: { credential: Credential; onReconnect: () => void }) =
       </div>
       <Show when={asking()}>
         <Dialog title={`Disconnect ${c().label}?`} onClose={() => setAsking(false)} footer={<button type="button" class="danger filled" onClick={() => void attempt(async () => { await del(`/credentials/${c().id}`); setState((s) => { s.credentials = s.credentials.filter((x) => x.id !== c().id); }); })}>Disconnect</button>}>
-          <p>The {c().provider === "chatgpt" ? "sign-in is revoked at OpenAI and" : "key is"} deleted from this computer. Drawings that still wait for it need another model.</p>
+          <p>{c().provider === "forge" ? "Your agents stay installed and signed in; Spritely only stops using them." : `The ${c().provider === "chatgpt" ? "sign-in is revoked at OpenAI and" : "key is"} deleted from this computer.`} Drawings that still wait for it need another model.</p>
         </Dialog>
       </Show>
     </li>
@@ -132,16 +134,19 @@ const KeyDialog = (props: { provider: ProviderId; onClose: () => void }) => {
 
 export const Models = () => {
   const [adding, setAdding] = createSignal<ProviderId | "">("");
+  const forged = () => state.credentials.some((c) => c.provider === "forge");
   return (
     <main class="page narrow">
       <div class="toolbar"><h1>Models</h1></div>
-      <Show when={state.credentials.length} fallback={<p>Connect the model that draws: a subscription you already pay for, your own key, or one on this computer.</p>}>
+      <Show when={state.credentials.length}>
         <ul class="connections"><For each={state.credentials} keyed={(c) => c.id}>{(c) => <Connected credential={c()} onReconnect={() => setAdding("chatgpt")} />}</For></ul>
-        <h2>Connect another</h2>
       </Show>
+      <Show when={!forged()}><ForgeSetup /></Show>
+      <h2>Language models</h2>
+      <p class="muted">They write the pixels one by one while you watch. Quicker, and good for small changes; shapes come out simpler.</p>
       <ul class="providers">
-        <For each={PROVIDERS}>
-          {(p) => <li><button type="button" class={{ main: p === "chatgpt" }} onClick={() => setAdding(p)}><strong>{PROVIDER_LABELS[p]}</strong><span class="muted">{PROVIDER_NOTES[p]}</span><Icon name="plus" /></button></li>}
+        <For each={PROVIDERS.filter((p) => p !== "forge")}>
+          {(p) => <li><button type="button" onClick={() => setAdding(p)}><strong>{PROVIDER_LABELS[p]}</strong><span class="muted">{PROVIDER_NOTES[p]}</span><Icon name="plus" /></button></li>}
         </For>
       </ul>
       <Show when={adding()} keyed>

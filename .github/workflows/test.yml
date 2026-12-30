@@ -13,4 +13,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test tests
+      - uses: actions/setup-python@v7
+        with: { python-version: 3.12 }
+      - run: pip install -r forge/requirements.txt && python -m unittest tests/test_deliver.py
       - run: bun run build

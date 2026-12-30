@@ -2,7 +2,7 @@
 
 # spritely
 
-Pixel art and animation for games, drawn by a language model while you watch, checked by the program, finished by you, and exported in batches.
+Pixel art and animation for games, painted by the coding agents you already have, checked by the program, finished by you, and exported in batches.
 
 ## Install
 
@@ -73,10 +73,28 @@ The page can only be opened from this computer. Sprites go into `data/`, which i
 | --- | --- |
 | `PORT` | Port of the server, 4400 unless set |
 | `SPRITELY_DATA` | Folder for sprites and accounts, `data/` unless set |
+| `SPRITELY_AGENTS` | Which agents Sprite Forge may use, such as `codex,claude`; `none` switches it off |
+| `SPRITELY_CODEX`, `SPRITELY_AGY`, `SPRITELY_CLAUDE`, `SPRITELY_PYTHON` | Path of a program, when it isn't found by itself |
 
-## Connect a model
+## Sprite Forge
 
-Open **Model → Connected models**. Use a subscription or a key; you can connect several and mix them in one batch.
+This is how Spritely draws unless you choose otherwise. An agent plans the sprite, an image model paints it, and the tools of [Agent Sprite Forge](https://github.com/0x0funky/agent-sprite-forge) read the painting back into real pixels in your palette and size. Spritely finds the agents on your computer and connects by itself; one is enough.
+
+| Agent | Plans | Paints |
+| --- | --- | --- |
+| [Codex](https://github.com/openai/codex) | yes | yes |
+| [Antigravity](https://antigravity.google) (`agy`) | yes | yes |
+| [Claude Code](https://claude.com/product/claude-code) | yes | has no image model: Codex paints for it, or Antigravity; with neither it writes the pixels itself |
+
+- **Needed**: an agent that is signed in, and [Python](https://www.python.org/downloads/) 3.10 or later for painting. The painting tools (numpy, Pillow, scipy) are installed once, into the data folder. **Model → Connected models** shows what is there and what is missing.
+- **Time**: with Codex an item or a tile takes two to six minutes, a person with several animations longer. Antigravity can take a quarter of an hour. Claude Code writing pixels takes under a minute.
+- **Your plan**: painting uses up the agent's own allowance quickly. On ChatGPT Plus, one walking person took very roughly a tenth of the five-hour allowance. Antigravity counts pictures separately: on Google AI Pro they were used up after about five, enough for two items, and came back hours later. When a limit is reached the drawing waits and goes on by itself, and the other agents keep working.
+- **Your sign-in stays with the agent**: Spritely starts the program its maker published, unchanged, and never reads or keeps its sign-in. You use it under your own account and its terms, so it is meant for you, on your computer, not for a server that others share.
+- **What agents may do**: each drawing has a folder of its own. Codex and Antigravity run in their sandbox, without a network, and can write only there. Claude Code has no such sandbox everywhere: its file tools stay in that folder and Python is the only program it may start, but that Python isn't confined.
+
+## Connect another model
+
+Open **Model → Connected models**. Use a subscription or a key; you can connect several and mix them in one batch. These models write the pixels as text, which is faster and lets you watch every row, but looks plainer.
 
 - **ChatGPT plan**: sign in with ChatGPT and use what your plan includes
 - **OpenRouter**: sign in, or paste a key
@@ -90,7 +108,7 @@ When a plan reaches its limit, its drawings wait and carry on by themselves. Fin
 
 1. **Look**: describe the style once, and set the palette, the size of a block and the height of people. All of it goes into every request. Reference pictures and approved sprites can go along as examples.
 2. **Draw**: one description per line makes one sprite per line. Choose the animations, how many versions of each, and which models draw them.
-3. **Watch**: pixels appear as the model writes them. You can open any drawing while it is being made.
+3. **Watch**: Sprite Forge says what it is doing and shows what it has delivered; other models show every pixel as they write it. You can open any drawing while it is being made.
 4. **Choose**: a result is a *take*. It never replaces your sprite until you use it. When you turn one down, your remark can become a rule for everything after it.
 5. **Correct**: point at what is wrong (see below), draw on it yourself, ask for a change to chosen frames, or add in-between frames, either computed at once or drawn by a model.
 6. **Export**: one sprite or hundreds, as a zip or straight into a folder of your game.
@@ -141,7 +159,7 @@ Colours off the palette, washed-out or grey pictures, pictures drawn with 2×2 p
 
 ## The drawing commands
 
-Models write plain text, one command per line, so any language model can draw and every line shows at once:
+Models other than Sprite Forge write plain text, one command per line, so any language model can draw and every line shows at once:
 
 ```
 @key a oak1
@@ -164,7 +182,8 @@ Models write plain text, one command per line, so any language model can draw an
 | Folder | Contents |
 | --- | --- |
 | `src/shared` | sprites, commands, checks, remarks, palettes, in-betweens, sheets |
-| `src/server` | Bun server, SQLite, accounts, queue, export |
+| `src/server` | Bun server, SQLite, accounts, queue, export; `agents.ts` starts Codex, Antigravity and Claude Code, `forge.ts` runs a drawing with them |
+| `forge` | what Sprite Forge's agents work with: the skills of Agent Sprite Forge (MIT), the brief, the delivery |
 | `src/web` | SolidJS 2 page: `commands.tsx` has all menus and keys, `session.ts` the open sprites, `ui/marking.tsx` the remarks |
 | `scripts` | development server, building the desktop app |
 | `desktop` | the desktop app: starts the server and shows its page in a window |
@@ -176,6 +195,7 @@ Models write plain text, one command per line, so any language model can draw an
 | --- | --- |
 | `bun run dev` | server and a reloading page on http://127.0.0.1:4401 |
 | `bun run typecheck`, `bun test tests` | checks |
+| `python -m unittest tests/test_deliver.py` | checks of Sprite Forge's delivery; needs `forge/requirements.txt` |
 | `bun run desktop` | the desktop app from the sources |
 | `bun run desktop:build` | an installer for the system you are on, in `desktop/release` |
 | `node desktop/smoke.ts <program>` | starts a built app and tries it |

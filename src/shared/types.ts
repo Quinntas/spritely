@@ -116,6 +116,26 @@ export interface Credential {
   needsReconnect?: boolean;
 }
 
+export type AgentId = "codex" | "agy" | "claude";
+export type AgentState = "ready" | "signed-out" | "missing";
+/** What this computer has for Sprite Forge. */
+export interface ForgeStatus {
+  agents: {
+    id: AgentId; label: string; state: AgentState;
+    /** It uses a subscription, not a key that is billed by use. */
+    plan: boolean;
+    /** What to type when it is signed out. */
+    signIn: string;
+  }[];
+  python: boolean;
+  /** Something can draw now. */
+  ready: boolean;
+  /** Something that can draw now uses a subscription. */
+  plan: boolean;
+  /** Not offered here at all. */
+  off: boolean;
+}
+
 export interface ExportOptions {
   sheet: boolean;
   data: boolean;
